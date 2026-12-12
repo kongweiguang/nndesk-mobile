@@ -63,7 +63,7 @@ public final class ConsoleStore {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
         }
-        return "0.1.5"
+        return "0.1.6"
     }()
 
     @ObservationIgnored var onToast: ((String, ToastStyle) -> Void)?

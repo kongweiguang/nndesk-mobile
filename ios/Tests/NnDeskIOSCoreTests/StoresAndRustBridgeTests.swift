@@ -361,7 +361,7 @@ final class StoresAndRustBridgeTests: XCTestCase {
         let bonjour = CountingBonjourBrowser()
         let mockBackend = MockMobileBackend()
         let container = AppContainer(backend: mockBackend, bonjourBrowser: bonjour)
-        XCTAssertEqual(container.consoleStore.appVersion, "0.1.5")
+        XCTAssertEqual(container.consoleStore.appVersion, "0.1.6")
 
         // 开启 LAN 发现同步拉起 Bonjour，退后台同步停止
         container.consoleStore.setLanDiscoveryEnabled(true)
