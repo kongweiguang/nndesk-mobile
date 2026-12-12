@@ -77,7 +77,9 @@ def main() -> None:
         first_md = first_out.read_text(encoding="utf-8")
         assert "## nnDesk Mobile v0.1.0" in first_md
         assert "### 新功能\n\n- 首个移动端版本" in first_md
-        assert "nnDesk-Mobile-v0.1.0-android.apk" in first_md
+        assert "nnDesk-Mobile-v0.1.0-android-arm64-v8a.apk" in first_md
+        assert "nnDesk-Mobile-v0.1.0-android-x86_64.apk" in first_md
+        assert "nnDesk-Mobile-v0.1.0-android-universal.apk" in first_md
         assert "nnDesk-Mobile-v0.1.0-ios-arm64-unsigned.ipa" in first_md
         assert "Full Changelog" not in first_md
 

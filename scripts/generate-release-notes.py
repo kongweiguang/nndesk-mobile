@@ -81,7 +81,9 @@ def render_download_section(tag: str) -> list[str]:
     return [
         "### 下载与安装",
         "",
-        f"- **Android（Android 9+ / API 28+，含 `arm64-v8a` 与 `x86_64`）**：`nnDesk-Mobile-{tag}-android.apk`（已签名通用安装包，下载后直接安装）",
+        f"- **Android `arm64-v8a`（推荐，绝大多数 Android 9+ 手机与平板）**：`nnDesk-Mobile-{tag}-android-arm64-v8a.apk`（已签名精简安装包，下载后直接安装）",
+        f"- **Android `x86_64`（Android 9+ 模拟器 / Chromebook / x86 平板）**：`nnDesk-Mobile-{tag}-android-x86_64.apk`（已签名精简安装包）",
+        f"- **Android 通用包（含 `arm64-v8a` 与 `x86_64`）**：`nnDesk-Mobile-{tag}-android-universal.apk`（不确定设备架构时可选）",
         f"- **iOS / iPadOS（iOS 17+，`arm64`）**：`nnDesk-Mobile-{tag}-ios-arm64-unsigned.ipa`（未签名安装包，支持 AltStore / SideStore / Sideloadly / TrollStore 侧载）",
         "- **校验清单**：`SHA256SUMS.txt`",
     ]

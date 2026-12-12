@@ -15,9 +15,14 @@ android {
         targetSdk = 35
         versionCode = 6
         versionName = "0.1.5"
+    }
 
-        ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "x86_64")
+            isUniversalApk = true
         }
     }
 
@@ -50,7 +55,8 @@ android {
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -99,6 +105,17 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // 仅保留项目实际编译支持的 64 位架构，避免第三方 AAR（如 JNA）中的旧架构 .so 混入 universal 包
+            excludes += setOf(
+                "lib/armeabi/**",
+                "lib/armeabi-v7a/**",
+                "lib/x86/**",
+                "lib/mips/**",
+                "lib/mips64/**",
+                "lib/riscv64/**",
+            )
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }

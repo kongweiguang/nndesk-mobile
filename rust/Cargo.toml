@@ -59,3 +59,13 @@ ndk-context = "=0.1.1"
 # 开发期对纯 Rust Opus 音频热路径开启最高级优化，保障调试期实时音频零欠载
 [profile.dev.package.opus1]
 opt-level = 3
+
+# 发布构建开启符号剥离与 Thin LTO 显著缩小移动端子库体积，同时保留 Opus 音频热路径全速优化
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.release.package.opus1]
+opt-level = 3

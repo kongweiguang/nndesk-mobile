@@ -241,30 +241,31 @@ jobs:
           cd nndesk-mobile/android
           gradle :app:testDebugUnitTest :app:assembleRelease --no-daemon
 
-          APK_SRC="app/build/outputs/apk/release/app-release.apk"
-          if [[ ! -s "$APK_SRC" ]]; then
-            echo "Signed release APK not found at $APK_SRC" >&2
-            ls -la app/build/outputs/apk/release/ || true
-            exit 1
-          fi
-
-          mkdir -p "$GITHUB_WORKSPACE/dist"
-          APK_DST="$GITHUB_WORKSPACE/dist/nnDesk-Mobile-${RELEASE_TAG}-android.apk"
-          cp -f "$APK_SRC" "$APK_DST"
-
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
           if [[ -z "$APKSIGNER" ]]; then
             echo "apksigner not found under $ANDROID_HOME/build-tools" >&2
             exit 1
           fi
-          "$APKSIGNER" verify --print-certs "$APK_DST"
-          ls -lh "$APK_DST"
 
-      - name: Upload Android Release APK artifact
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          for abi in arm64-v8a x86_64 universal; do
+            APK_SRC="app/build/outputs/apk/release/app-${abi}-release.apk"
+            if [[ ! -s "$APK_SRC" ]]; then
+              echo "Signed release APK not found at $APK_SRC" >&2
+              ls -la app/build/outputs/apk/release/ || true
+              exit 1
+            fi
+            APK_DST="$GITHUB_WORKSPACE/dist/nnDesk-Mobile-${RELEASE_TAG}-android-${abi}.apk"
+            cp -f "$APK_SRC" "$APK_DST"
+            "$APKSIGNER" verify --print-certs "$APK_DST"
+            ls -lh "$APK_DST"
+          done
+
+      - name: Upload Android Release APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: release-android
-          path: dist/nnDesk-Mobile-${{ needs.preflight.outputs.tag }}-android.apk
+          path: dist/nnDesk-Mobile-${{ needs.preflight.outputs.tag }}-android-*.apk
           if-no-files-found: error
 
   ios:
