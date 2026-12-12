@@ -183,6 +183,7 @@ data class ConsoleUiState(
     val localLinkDiagnosing: Boolean = false,
     val bannerMessage: String? = null,
     val bannerIsError: Boolean = false,
+    internal val bannerFromInitialization: Boolean = false,
 )
 
 /**

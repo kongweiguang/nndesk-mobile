@@ -11,8 +11,8 @@ import com.nndesk.mobile.service.MulticastLockGuard
 import com.nndesk.mobile.service.RemoteSessionForegroundService
 import com.nndesk.mobile.service.SafUriFileBridge
 import com.nndesk.mobile.theme.NnDeskThemeMode
-import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -75,6 +75,7 @@ class AndroidConsoleBridge(
     private val clipboardBridge: ClipboardBridge,
     private val safUriBridge: SafUriFileBridge,
     backendOverride: MobileRuntimeBackend? = null,
+    private val initializationDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ConsoleBridge {
     override val deviceCredentials = DeviceCredentialCache()
 
@@ -84,7 +85,7 @@ class AndroidConsoleBridge(
     private val initializingBackend = AtomicBoolean(false)
 
     @Volatile
-    private var backendRef: MobileRuntimeBackend? = backendOverride
+    private var backendRef: MobileRuntimeBackend? = null
 
     @Volatile
     private var lastInitFailure: Throwable? = null
@@ -104,7 +105,7 @@ class AndroidConsoleBridge(
     override val state: StateFlow<ConsoleUiState> = _state.asStateFlow()
 
     init {
-        scope.launch(Dispatchers.IO) {
+        scope.launch(initializationDispatcher) {
             runCatching { safUriBridge.cleanupStaleTransferCache() }
         }
         if (backendOverride != null) {
@@ -127,10 +128,11 @@ class AndroidConsoleBridge(
             it.copy(
                 refreshingDevices = true,
                 bannerMessage = if (lastInitFailure != null) "正在重试初始化远控内核…" else it.bannerMessage,
-                bannerIsError = false,
+                bannerIsError = lastInitFailure == null && it.bannerIsError,
+                bannerFromInitialization = lastInitFailure != null || it.bannerFromInitialization,
             )
         }
-        scope.launch(Dispatchers.IO) {
+        scope.launch(initializationDispatcher) {
             try {
                 val created = RustMobileCoreBackend(
                     appContext = appContext,
@@ -139,9 +141,8 @@ class AndroidConsoleBridge(
                     safUriBridge = safUriBridge,
                     deviceCredentials = deviceCredentials,
                 )
-                lastInitFailure = null
                 attachReadyBackend(created)
-                afterReady?.invoke(created)
+                lastInitFailure = null
             } catch (err: Throwable) {
                 Log.e(LOG_TAG, "MobileCoreRuntime.create failed", err)
                 lastInitFailure = err
@@ -152,6 +153,7 @@ class AndroidConsoleBridge(
                         refreshingDevices = false,
                         bannerMessage = "内核初始化失败：$reason（点右上角刷新重试初始化）",
                         bannerIsError = true,
+                        bannerFromInitialization = true,
                         account = cur.account.copy(
                             authenticating = false,
                             syncing = false,
@@ -160,18 +162,26 @@ class AndroidConsoleBridge(
                         ),
                     )
                 }
+                return@launch
             } finally {
                 initializingBackend.set(false)
+            }
+            backendRef?.let { ready ->
+                runCatching { afterReady?.invoke(ready) }.onFailure { err ->
+                    Log.e(LOG_TAG, "Deferred backend action failed", err)
+                    postBanner("操作失败：${err.message ?: err.javaClass.simpleName}", isError = true)
+                }
             }
         }
     }
 
+    /** 完成设置和发现配置后才允许打开工具；接管状态时只撤下冷启动提示。 */
     private fun attachReadyBackend(readyBackend: MobileRuntimeBackend) {
-        backendRef = readyBackend
         readyBackend.syncPreferences(_state.value.preferences)
         val shouldHoldLan = assistTabVisible && _state.value.preferences.enableLanDiscovery
         val held = multicastLockGuard.updateDesiredState(shouldHoldLan)
         readyBackend.setLanDiscoveryEnabled(held)
+        backendRef = readyBackend
 
         backendCollectJob?.cancel()
         backendCollectJob = scope.launch {
@@ -183,9 +193,7 @@ class AndroidConsoleBridge(
                 } else deviceCredentials.retain(backendSnapshot.devices + backendSnapshot.lanPeers)
                 _state.update { cur ->
                     val mergedApps = mergeCustomAndBackendApps(backendSnapshot.deviceApps, customAppsCache.value)
-                    val wasInitBanner = cur.bannerMessage?.startsWith("内核初始化失败") == true ||
-                        cur.bannerMessage == "正在重试初始化远控内核…"
-                    val nextBanner = backendSnapshot.bannerMessage ?: cur.bannerMessage.takeUnless { wasInitBanner }
+                    val nextBanner = backendSnapshot.bannerMessage ?: cur.bannerMessage.takeUnless { cur.bannerFromInitialization }
                     backendSnapshot.copy(
                         preferences = cur.preferences,
                         deviceApps = mergedApps,
@@ -296,10 +304,20 @@ class AndroidConsoleBridge(
         }
     }
 
+    /** 同时清除提示来源，使后续业务通知拥有独立的生命周期。 */
     override fun dismissBanner() {
-        _state.update { it.copy(bannerMessage = null, bannerIsError = false) }
+        _state.update { it.copy(bannerMessage = null, bannerIsError = false, bannerFromInitialization = false) }
     }
 
+    /** 在导航前给出反馈并按需重试初始化，用户的连接请求只在当次点击有效。 */
+    override fun prepareControllerOpen(): Boolean {
+        if (backendRef != null) return true
+        if (lastInitFailure == null) postBanner(INITIALIZING_NOTICE, isError = false, fromInitialization = true)
+        ensureBackendInitializedAsync()
+        return backendRef != null
+    }
+
+    /** 冷启动时保留目标与失败原因，让页面仍能正常断开。 */
     override fun openRemoteSession(params: ConnectSessionParams): RemoteSessionController {
         backendRef?.let { current ->
             return current.openRemoteSession(
@@ -316,8 +334,8 @@ class AndroidConsoleBridge(
         }
         ensureBackendInitializedAsync()
         val msg = unavailableBackendMessage()
-        postBanner(msg, isError = true)
-        val failedFlow = MutableStateFlow(
+        postBanner(msg, isError = true, fromInitialization = true)
+        return UnreadyRemoteSessionController(
             RemoteSessionUiState(
                 deviceId = params.deviceId,
                 endpointId = params.targetTicketOrEndpoint,
@@ -326,46 +344,36 @@ class AndroidConsoleBridge(
                 errorMessage = msg,
             ),
         )
-        return unreadyControllerProxy(failedFlow.asStateFlow()) { method, _ ->
-            if (method == "disconnect") failedFlow.update { it.copy(phase = SessionLifecyclePhase.CLOSED) }
-            Unit
-        }
     }
 
     override fun activeSessionController(): RemoteSessionController? = backendRef?.activeSessionController()
 
+    /** 初始化期间允许打开终端错误页，输入不会排队重放。 */
     override fun openTerminal(endpointOrTicket: String, peerName: String, pinOrPassword: String, deviceId: String?): TerminalController =
         backendRef?.openTerminal(endpointOrTicket, peerName, pinOrPassword, deviceId) ?: run {
             ensureBackendInitializedAsync()
             val msg = unavailableBackendMessage()
-            unreadyControllerProxy(
-                MutableStateFlow(TerminalUiState(peerName = peerName, endpointId = endpointOrTicket, errorMessage = msg)).asStateFlow(),
+            UnreadyTerminalController(
+                TerminalUiState(peerName = peerName, endpointId = endpointOrTicket, errorMessage = msg),
             )
         }
 
+    /** 用目录错误呈现初始化状态，避免把不可访问的目录当成空目录。 */
     override fun openFileTransfer(endpointOrTicket: String, peerName: String, pinOrPassword: String, deviceId: String?): FileTransferController =
         backendRef?.openFileTransfer(endpointOrTicket, peerName, pinOrPassword, deviceId) ?: run {
             ensureBackendInitializedAsync()
             val msg = unavailableBackendMessage()
-            unreadyControllerProxy(
-                MutableStateFlow(FileTransferUiState(peerName = peerName, endpointId = endpointOrTicket, directoryError = msg)).asStateFlow(),
+            UnreadyFileTransferController(
+                FileTransferUiState(peerName = peerName, endpointId = endpointOrTicket, directoryError = msg),
             )
         }
 
+    /** 初始化期间只提供端口建议，实际监听必须等待后端就绪。 */
     override fun openPortForward(endpointOrTicket: String, peerName: String, pinOrPassword: String, deviceId: String?): PortForwardController =
         backendRef?.openPortForward(endpointOrTicket, peerName, pinOrPassword, deviceId) ?: run {
             ensureBackendInitializedAsync()
             val msg = unavailableBackendMessage()
-            unreadyControllerProxy(
-                MutableStateFlow(PortForwardUiState(peerName = peerName, endpointId = endpointOrTicket, errorMessage = msg)).asStateFlow(),
-            ) { method, args ->
-                val portArg = (args?.firstOrNull() as? Int) ?: 8080
-                when (method) {
-                    "checkLocalPort" -> LocalPortCheckUi(portArg, false, PortForwardPresetUi.defaultSuggestedLocalPort(portArg), msg)
-                    "suggestLocalPort" -> PortForwardPresetUi.defaultSuggestedLocalPort(portArg)
-                    else -> Unit
-                }
-            }
+            UnreadyPortForwardController(endpointOrTicket, peerName, msg)
         }
 
     override fun refreshRemoteApps(device: DeviceCardUi, pinOrPassword: String) =
@@ -392,6 +400,7 @@ class AndroidConsoleBridge(
             cur.copy(
                 deviceApps = mergeCustomAndBackendApps(cur.deviceApps, updatedMap),
                 bannerMessage = "已添加快速启动应用「$cleanName」",
+                bannerFromInitialization = false,
                 bannerIsError = false,
             )
         }
@@ -420,13 +429,18 @@ class AndroidConsoleBridge(
         _state.update { it.copy(lanDiscoveryActive = held) }
     }
 
-    private fun postBanner(message: String, isError: Boolean) {
-        _state.update { it.copy(bannerMessage = message, bannerIsError = isError) }
+    /** 按来源撤下过期的初始化提示，避免就绪后的业务通知被误清。 */
+    private fun postBanner(message: String, isError: Boolean, fromInitialization: Boolean = false) {
+        _state.update {
+            if (fromInitialization && backendRef != null) it
+            else it.copy(bannerMessage = message, bannerIsError = isError, bannerFromInitialization = fromInitialization)
+        }
     }
 
+    /** 错误页与主控台共用冷启动文案，便于用户在原入口重试。 */
     private fun unavailableBackendMessage(): String =
         lastInitFailure?.let { "远控内核初始化失败（${it.message ?: it.javaClass.simpleName}），正在重试初始化" }
-            ?: "正在初始化远控内核，请稍候再试"
+            ?: INITIALIZING_NOTICE
 
     private fun buildUnreadyDiagnosticLog(): String = buildString {
         appendLine("=== nnDesk Mobile Diagnostics (Core Unready) ===")
@@ -451,30 +465,6 @@ class AndroidConsoleBridge(
 
     companion object {
         private const val LOG_TAG = "NnDeskCore"
+        private const val INITIALIZING_NOTICE = "正在初始化远控内核，请稍候再试"
     }
 }
-
-/**
- * 为尚未完成内核初始化前被调用的独立控制器生成安全只读错误代理（绝不返回虚假设备或目录数据）。
- */
-private inline fun <reified T : Any> unreadyControllerProxy(
-    stateFlow: StateFlow<*>,
-    noinline customHandler: ((methodName: String, args: Array<out Any?>?) -> Any?)? = null,
-): T =
-    Proxy.newProxyInstance(
-        T::class.java.classLoader,
-        arrayOf(T::class.java),
-    ) { _, method, args ->
-        when (method.name) {
-            "getState" -> stateFlow
-            "equals" -> false
-            "hashCode" -> System.identityHashCode(stateFlow)
-            "toString" -> "UnreadyController(${T::class.java.simpleName})"
-            else -> customHandler?.invoke(method.name, args) ?: when (method.returnType) {
-                java.lang.Boolean.TYPE -> false
-                java.lang.Integer.TYPE -> 0
-                String::class.java -> ""
-                else -> Unit
-            }
-        }
-    } as T

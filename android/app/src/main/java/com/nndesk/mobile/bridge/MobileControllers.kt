@@ -425,6 +425,9 @@ interface ConsoleBridge {
     /** 关闭主控台顶部提示条。 */
     fun dismissBanner()
 
+    /** 只有后端能接手连接时才切页；未就绪时由主控台展示初始化进度。 */
+    fun prepareControllerOpen(): Boolean = true
+
     /** 建立或复用远程桌面会话并返回对应的 [RemoteSessionController]。 */
     fun openRemoteSession(params: ConnectSessionParams): RemoteSessionController
 

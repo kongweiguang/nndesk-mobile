@@ -56,6 +56,7 @@ private enum class InSessionOverlayKind {
  * 1. 串联三栏主控台（含独立设备详情页）、横屏沉浸式远控会话窗、独立远程终端、独立文件传输与独立端口映射页；
  * 2. 在远控会话内按需叠加 `FileTransferScreen`、`PortForwardScreen`（右侧 `380.dp` 抽屉）或 `RemoteTerminalScreen`，并向会话同步 `externalOverlayOpen` 消除背景 HUD 重影；
  * 3. 自动管理屏幕横竖方向切换、系统状态栏/导航栏沉浸隐藏与恢复对比度。
+ * 4. 内核初始化期间保留当前页面，避免进入无法响应重试操作的工具页。
  */
 @Composable
 fun NnDeskNavHost(
@@ -99,6 +100,7 @@ fun NnDeskNavHost(
             ConsoleRootScreen(
                 bridge = bridge,
                 onNavigateToSession = { params ->
+                    if (!bridge.prepareControllerOpen()) return@ConsoleRootScreen
                     val session = bridge.openRemoteSession(params)
                     currentSessionController = session
                     navController.navigate(NnDeskRoutes.REMOTE_SESSION) {
@@ -115,6 +117,7 @@ fun NnDeskNavHost(
                     }
                 },
                 onNavigateToTerminal = { endpointOrTicket, peerName, pinOrPassword, deviceId ->
+                    if (!bridge.prepareControllerOpen()) return@ConsoleRootScreen
                     standaloneTerminalController?.close()
                     standaloneTerminalController = bridge.openTerminal(endpointOrTicket, peerName, pinOrPassword, deviceId)
                     navController.navigate(NnDeskRoutes.STANDALONE_TERMINAL) {
@@ -122,6 +125,7 @@ fun NnDeskNavHost(
                     }
                 },
                 onNavigateToFileTransfer = { endpointOrTicket, peerName, pinOrPassword, deviceId ->
+                    if (!bridge.prepareControllerOpen()) return@ConsoleRootScreen
                     standaloneTransferController?.close()
                     standaloneTransferController = bridge.openFileTransfer(endpointOrTicket, peerName, pinOrPassword, deviceId)
                     navController.navigate(NnDeskRoutes.STANDALONE_TRANSFER) {
@@ -129,6 +133,7 @@ fun NnDeskNavHost(
                     }
                 },
                 onNavigateToPortForward = { endpointOrTicket, peerName, pinOrPassword, deviceId ->
+                    if (!bridge.prepareControllerOpen()) return@ConsoleRootScreen
                     standalonePortForwardController?.close()
                     standalonePortForwardController = bridge.openPortForward(endpointOrTicket, peerName, pinOrPassword, deviceId)
                     navController.navigate(NnDeskRoutes.STANDALONE_PORT_FORWARD) {

@@ -81,8 +81,9 @@ android {
     sourceSets {
         getByName("main") {
             val rustJniLibs = file("../../rust/bindings/jniLibs")
-            if (rustJniLibs.exists()) {
-                jniLibs.srcDir(rustJniLibs)
+            if (rustJniLibs.isDirectory) {
+                // 发布流程生成整套 JNI 库，避免与本地 src/main/jniLibs 的副本重复打包。
+                jniLibs.setSrcDirs(listOf(rustJniLibs))
             }
             val rustKotlinBindings = file("../../rust/bindings/kotlin")
             if (rustKotlinBindings.exists()) {
@@ -153,6 +154,7 @@ dependencies {
     }
 
     testImplementation(libs.junit4)
+    testImplementation("org.mockito:mockito-core:5.14.2")
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.org.json)
     testImplementation(libs.jna.aar)
