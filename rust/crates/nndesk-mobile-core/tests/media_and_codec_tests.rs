@@ -61,6 +61,16 @@ fn low_latency_media_format_spec_contains_all_mandatory_vendor_keys_and_csd() {
 }
 
 #[test]
+fn minimal_fallback_format_entries_drop_low_latency_for_hisi_decoder_compat() {
+    // 回归 issue #3：华为 HiSilicon OMX 硬解（OMX.hisi.video.decoder.avc）对
+    // setConfig(low-latency=1) 返回 0x80001001 使 configureCodec 失败；
+    // 回退的最小兼容格式严禁再携带 low-latency 键，否则二次 configure 仍失败而黑屏。
+    let entries = LowLatencyMediaFormatSpec::minimal_fallback_int32_entries(1920, 1080);
+    assert!(!entries.iter().any(|(k, _)| *k == KEY_LOW_LATENCY));
+    assert_eq!(entries, vec![("width", 1920), ("height", 1080)]);
+}
+
+#[test]
 fn media_engine_gates_p_frames_until_idr_and_recovers_after_surface_reattach() {
     let engine = SessionMediaEngine::new();
     engine.update_stream_params(VideoCodecKind::H264, 1920, 1080);

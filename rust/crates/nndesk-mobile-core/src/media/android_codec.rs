@@ -71,6 +71,17 @@ impl LowLatencyMediaFormatSpec {
             csd_1,
         }
     }
+
+    /// 构造固件拒绝低延迟扩展参数时使用的“最小兼容格式”整型键值表。
+    ///
+    /// 设计原因：部分固件的 OMX 硬解（如华为 HiSilicon `OMX.hisi.video.decoder.avc`，
+    /// 对应 P50 Pro 鸿蒙 4.2 黑屏 issue #3）对 `setConfig(low-latency=1)` 返回
+    /// `OMX_ErrorUndefined (0x80001001)`，使整个 `configureCodec` 失败；若回退格式仍
+    /// 写入低延迟键，会以同一原因二次失败导致黑屏。因此回退表仅保留 `width`/`height`，
+    /// 严禁包含 `low-latency` 与厂商低延迟扩展键。
+    pub fn minimal_fallback_int32_entries(width: i32, height: i32) -> Vec<(&'static str, i32)> {
+        vec![("width", width), ("height", height)]
+    }
 }
 
 /// 将领域编码器类型映射为 Android `MediaFormat` 标准 MIME 字符串。
@@ -311,14 +322,21 @@ pub mod imp {
 
             if let Err(err) = codec.configure(&format, Some(window), MediaCodecDirection::Decoder) {
                 // 极端老旧 SoC 若拒绝扩展参数，回退至最小兼容格式重试一次以确保绝不黑屏。
-                warn!("低延迟扩展配置被固件拒绝({err:?})，自动回退基础低延迟格式重试");
+                // 注意：回退格式严禁再写入 `low-latency = 1`——华为 HiSilicon OMX 硬解
+                // （OMX.hisi.video.decoder.avc，如 P50 Pro 鸿蒙 4.2）对 setConfig(low-latency)
+                // 返回 OMX_ErrorUndefined(0x80001001) 导致 configureCodec 整体失败，写入该键
+                // 会让“回退”再次以同一原因失败而黑屏；不带该键的纯 mime/宽高/CSD 配置可正常起解。
+                warn!("低延迟扩展配置被固件拒绝({err:?})，自动回退最小兼容格式重试");
                 let fallback = MediaCodec::from_decoder_type(spec.mime)
                     .ok_or_else(|| format!("回退创建硬件解码器 {} 失败", spec.mime))?;
                 let mut min_fmt = MediaFormat::new();
                 min_fmt.set_str("mime", spec.mime);
-                min_fmt.set_i32("width", spec.width);
-                min_fmt.set_i32("height", spec.height);
-                min_fmt.set_i32(super::KEY_LOW_LATENCY, 1);
+                for (k, v) in LowLatencyMediaFormatSpec::minimal_fallback_int32_entries(
+                    spec.width,
+                    spec.height,
+                ) {
+                    min_fmt.set_i32(k, v);
+                }
                 if let Some(csd0) = &spec.csd_0 {
                     min_fmt.set_buffer("csd-0", csd0);
                 }
