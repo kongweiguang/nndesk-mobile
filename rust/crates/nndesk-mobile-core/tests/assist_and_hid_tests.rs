@@ -12,7 +12,8 @@ use nndesk_domain::{DeviceOs, EndpointIdentity, TemporaryPin};
 use nndesk_mobile_core::{
     MobileAuthKind, MobileDeviceOs, ascii_char_to_hid_combo,
     assist_parser::RecentPeersStore,
-    lookup_hid_usage_by_name, parse_assist_input_standalone, resolve_auth_wire_credential,
+    fallback_auth_kind_after_pin_failure, lookup_hid_usage_by_name, parse_assist_input_standalone,
+    resolve_auth_wire_credential,
     session::controls::{
         build_hid_key_event, compute_adaptive_mobile_virtual_resolution, expand_key_combo_events,
     },
@@ -236,4 +237,37 @@ fn auth_wire_credential_matches_host_verifier_for_trusted_peer_and_grouped_pin()
             now
         ));
     }
+}
+
+/// 回归：6 位纯数字无人值守密码被手机端按外形归为 `TemporaryPin`、被控端鉴权失败后，
+/// 必须以同一串以 `UnattendedPassword` 重试（对齐桌面主控端 6 位数字回退）；其他形态不回退。
+#[test]
+fn six_digit_credential_falls_back_to_unattended_password_after_pin_failure() {
+    assert_eq!(
+        fallback_auth_kind_after_pin_failure(MobileAuthKind::TemporaryPin, "131466"),
+        Some(MobileAuthKind::UnattendedPassword)
+    );
+    // 带分组符/首尾空白的 6 位数字规范化后同样是“外形 6 位纯数字”
+    assert_eq!(
+        fallback_auth_kind_after_pin_failure(MobileAuthKind::TemporaryPin, "131 466"),
+        Some(MobileAuthKind::UnattendedPassword)
+    );
+    // 非 6 位或含字母的凭据不触发回退
+    assert_eq!(
+        fallback_auth_kind_after_pin_failure(MobileAuthKind::TemporaryPin, "131466a"),
+        None
+    );
+    assert_eq!(
+        fallback_auth_kind_after_pin_failure(MobileAuthKind::TemporaryPin, "12345"),
+        None
+    );
+    // 已按无人值守密码提交或免密场景无需回退
+    assert_eq!(
+        fallback_auth_kind_after_pin_failure(MobileAuthKind::UnattendedPassword, "131466"),
+        None
+    );
+    assert_eq!(
+        fallback_auth_kind_after_pin_failure(MobileAuthKind::TrustedPeer, ""),
+        None
+    );
 }

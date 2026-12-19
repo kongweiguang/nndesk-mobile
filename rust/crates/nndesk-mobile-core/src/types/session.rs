@@ -72,6 +72,24 @@ pub fn resolve_auth_wire_credential(kind: MobileAuthKind, raw_credential: &str) 
     }
 }
 
+/// 6 位纯数字凭据在临时 PIN 鉴权被拒后是否应以无人值守密码重试，并返回备选鉴权类型。
+///
+/// 设计原因：手机端按凭据外形把 6 位纯数字归为 `TemporaryPin`（Android `resolveAuthKind`），
+/// 但 6 位纯数字也可能是被控端设置的无人值守密码。与桌面主控端 6 位数字回退保持一致的
+/// 兜底策略：仅当当前类型为 `TemporaryPin` 且规范化后的凭据恰为 6 位 ASCII 数字时，返回
+/// `UnattendedPassword` 供上层在被控端返回 `AuthFailed` 后以同一串重试一次；其余返回 `None`。
+pub fn fallback_auth_kind_after_pin_failure(
+    kind: MobileAuthKind,
+    raw_credential: &str,
+) -> Option<MobileAuthKind> {
+    if !matches!(kind, MobileAuthKind::TemporaryPin) {
+        return None;
+    }
+    let wire = resolve_auth_wire_credential(kind, raw_credential);
+    (wire.len() == 6 && wire.iter().all(|b| b.is_ascii_digit()))
+        .then_some(MobileAuthKind::UnattendedPassword)
+}
+
 /// 建立沉浸式远程桌面会话的请求参数。
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
 pub struct MobileConnectRequest {

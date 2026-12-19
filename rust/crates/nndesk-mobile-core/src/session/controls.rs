@@ -4,7 +4,9 @@
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
-use nndesk_application::{ShutdownDeadline, ViewerConnectRequest, ViewerSessionOrchestrator};
+use nndesk_application::{
+    AppError, ShutdownDeadline, ViewerConnectRequest, ViewerSessionOrchestrator,
+};
 use nndesk_domain::{AccessMode, DeviceOs, PrivacyScreenMode};
 use nndesk_protocol::{
     ClipboardPayload, CodecCapabilities, ControlMessage, KeyState, NormalizedCoord,
@@ -36,7 +38,7 @@ use crate::{
     types::{
         MobileConnectRequest, MobileDeviceOs, MobileInteractionMode, MobileMouseButton,
         MobilePowerAction, MobileQualityPreset, MobileSessionListener,
-        resolve_auth_wire_credential,
+        fallback_auth_kind_after_pin_failure, resolve_auth_wire_credential,
     },
 };
 
@@ -143,7 +145,30 @@ impl MobileRemoteSession {
         )?);
 
         let deadline = ShutdownDeadline::from_timeout(Duration::from_secs(15));
-        let snap = orchestrator.connect(viewer_req.clone(), deadline).await?;
+        let snap = match orchestrator.connect(viewer_req.clone(), deadline).await {
+            Ok(snap) => snap,
+            Err(AppError::AuthFailed(first_err)) => {
+                // 6 位纯数字凭据既可能是临时 PIN 也可能是无人值守密码：手机端按外形归类为
+                // TemporaryPin 后被控端鉴权失败时，用同一串以 UnattendedPassword 再试一次
+                // （对齐桌面主控端 viewer_session_lifecycle 的 6 位数字回退），否则 6 位
+                // 纯数字的无人值守密码永远无法通过手机连接。
+                let Some(fallback_kind) =
+                    fallback_auth_kind_after_pin_failure(req.auth_kind, &req.credential)
+                else {
+                    return Err(AppError::AuthFailed(first_err).into());
+                };
+                let mut retry_req = viewer_req.clone();
+                retry_req.auth_method = fallback_kind.into();
+                retry_req.credential = resolve_auth_wire_credential(fallback_kind, &req.credential);
+                orchestrator
+                    .connect(
+                        retry_req,
+                        ShutdownDeadline::from_timeout(Duration::from_secs(15)),
+                    )
+                    .await?
+            }
+            Err(err) => return Err(err.into()),
+        };
         // 远控视频会话建立后立即驱逐同 endpoint 的旧轻量连接，防止后续退出桌面时复用陈旧路径
         runtime.lightweight_pool.evict(&target.endpoint_id).await;
         let media_engine = Arc::new(SessionMediaEngine::new());
