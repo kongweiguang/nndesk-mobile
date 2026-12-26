@@ -522,6 +522,34 @@ fn exclusive_adaptive_virtual_display_handles_headless_ttl_inflight_and_mode_swi
         AdaptiveTopologyAction::SwitchTo(0)
     );
     assert!(!foldable.is_pending() && foldable.virtual_display_id == Some(0));
+
+    // 6. macOS 镜像独占首次挂载 + 原地改分辨率（has_physical = true 且同 ID 虚拟屏尺寸变更）：
+    // 首次挂载时物理屏仍在线，新出现的虚拟屏 23 立即确认；随后原地缩放时旧尺寸拓扑应被忽略，新尺寸拓扑应立即确认 SwitchTo(23) 并清掉 pending_attach。
+    let mut mac_excl = AdaptiveDisplayState::with_previous_display(Some(1));
+    let mut mac_v_old = make_display(23, true);
+    mac_v_old.width = 1448;
+    mac_v_old.height = 1568;
+    let mut mac_v_new = make_display(23, true);
+    mac_v_new.width = 1024;
+    mac_v_new.height = 2400;
+    let mac_phys = make_display(1, false);
+    mac_excl.begin_request(inner_req, Some(1), std::slice::from_ref(&mac_phys));
+    assert_eq!(
+        mac_excl.on_topology(&[mac_phys.clone(), mac_v_old.clone()]),
+        AdaptiveTopologyAction::SwitchTo(23)
+    );
+    assert!(!mac_excl.is_pending() && mac_excl.virtual_display_id == Some(23));
+
+    mac_excl.begin_request(outer_req, Some(23), &[mac_phys.clone(), mac_v_old.clone()]);
+    assert_eq!(
+        mac_excl.on_topology(&[mac_phys.clone(), mac_v_old]),
+        AdaptiveTopologyAction::None
+    );
+    assert_eq!(
+        mac_excl.on_topology(&[mac_phys, mac_v_new]),
+        AdaptiveTopologyAction::SwitchTo(23)
+    );
+    assert!(!mac_excl.is_pending() && mac_excl.virtual_display_id == Some(23));
 }
 
 #[test]

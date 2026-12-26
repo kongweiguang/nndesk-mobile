@@ -205,17 +205,21 @@ extension RemoteSessionStore {
         }
     }
 
-    public func setAdaptiveDisplay(_ enabled: Bool, screenWidthPx: Int32, screenHeightPx: Int32, refreshHz: Int32) async {
+    public func setAdaptiveDisplay(
+        _ enabled: Bool,
+        screenWidthPx: Int32,
+        screenHeightPx: Int32,
+        refreshHz: Int32,
+        exclusive: Bool = false
+    ) async {
         guard let client else { return }
-        let aligned = SessionViewportMath.alignedAdaptiveResolution(
-            screenWidthPx: screenWidthPx,
-            screenHeightPx: screenHeightPx
-        )
+        // 直接透传真实横竖屏画布像素，由 Rust 内核统一执行 8px 对齐与上下限夹紧，避免竖屏被强行翻转成横屏。
         do {
-            try await client.setAdaptiveMobileDisplay(
+            try await client.setAdaptiveMobileDisplayMode(
                 enabled: enabled,
-                widthPx: aligned.width,
-                heightPx: aligned.height,
+                exclusive: exclusive,
+                widthPx: screenWidthPx,
+                heightPx: screenHeightPx,
                 refreshHz: refreshHz
             )
         } catch {

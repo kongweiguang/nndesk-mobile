@@ -86,24 +86,97 @@ struct ControlCenterSectionsView: View {
                 }
             }
 
+            let adaptiveSubtitle: String = {
+                let snap = store.snapshot
+                if snap.adaptiveDisplayPending && snap.adaptiveDisplayExclusive {
+                    return "正在切换独占虚拟屏并收拢窗口…"
+                }
+                if snap.adaptiveDisplayPending && !snap.adaptiveDisplayEnabled {
+                    return "正在卸载独占虚拟屏并恢复物理显示器…"
+                }
+                if snap.adaptiveDisplayPending {
+                    return "正在挂载自适应虚拟屏…"
+                }
+                if snap.adaptiveDisplayEnabled && snap.adaptiveDisplayExclusive {
+                    return snap.remoteOs == .macOS
+                        ? "已独占虚拟屏：物理屏已镜像至匹配当前设备比例的虚拟屏"
+                        : "已独占虚拟屏：物理屏已关闭，全部窗口已收拢至此屏幕"
+                }
+                return "自动创建匹配当前设备长宽比的无黑边虚拟桌面"
+            }()
+
+            let computeAdaptiveParams: () -> (Int32, Int32, Int32) = {
+                let scale = max(displayScale, 2.0)
+                let wPx = max(Int32((containerSize.width * scale).rounded()), 360)
+                let hPx = max(Int32((containerSize.height * scale).rounded()), 360)
+                let hz = min(max(store.maxScreenFps, 30), 120)
+                return (wPx, hPx, hz)
+            }
+
+            let canMutate = store.snapshot.canMutateRemote
             ControlCenterSwitchRow(
                 title: "自适应手机屏幕比例",
-                subtitle: "自动创建匹配当前设备长宽比的无黑边虚拟桌面",
+                subtitle: adaptiveSubtitle,
                 isOn: store.snapshot.adaptiveDisplayEnabled,
-                isEnabled: caps.supportsVirtualDisplay
+                isEnabled: caps.supportsVirtualDisplay && canMutate
             ) { wantEnable in
-                let scale = max(displayScale, 2.0)
-                let wPx = Int32((max(containerSize.width, containerSize.height) * scale).rounded())
-                let hPx = Int32((min(containerSize.width, containerSize.height) * scale).rounded())
-                let hz = min(max(store.maxScreenFps, 30), 120)
+                let (wPx, hPx, hz) = computeAdaptiveParams()
+                let keepExclusive = wantEnable && store.snapshot.adaptiveDisplayExclusive
                 Task {
                     await store.setAdaptiveDisplay(
                         wantEnable,
-                        screenWidthPx: max(wPx, 1280),
-                        screenHeightPx: max(hPx, 720),
-                        refreshHz: hz
+                        screenWidthPx: wPx,
+                        screenHeightPx: hPx,
+                        refreshHz: hz,
+                        exclusive: keepExclusive
                     )
                 }
+            }
+
+            if caps.supportsVirtualDisplay && (store.snapshot.remoteOs == .windows || store.snapshot.remoteOs == .macOS) {
+                HStack(spacing: 8) {
+                    selectableChip(
+                        title: "扩展副屏",
+                        selected: store.snapshot.adaptiveDisplayEnabled && !store.snapshot.adaptiveDisplayExclusive
+                    ) {
+                        let (wPx, hPx, hz) = computeAdaptiveParams()
+                        Task {
+                            await store.setAdaptiveDisplay(
+                                true,
+                                screenWidthPx: wPx,
+                                screenHeightPx: hPx,
+                                refreshHz: hz,
+                                exclusive: false
+                            )
+                        }
+                    }
+                    selectableChip(
+                        title: (store.snapshot.adaptiveDisplayPending && store.snapshot.adaptiveDisplayExclusive)
+                            ? "独占切换中…"
+                            : "独占超级屏",
+                        selected: store.snapshot.adaptiveDisplayEnabled && store.snapshot.adaptiveDisplayExclusive
+                    ) {
+                        let (wPx, hPx, hz) = computeAdaptiveParams()
+                        Task {
+                            await store.setAdaptiveDisplay(
+                                true,
+                                screenWidthPx: wPx,
+                                screenHeightPx: hPx,
+                                refreshHz: hz,
+                                exclusive: true
+                            )
+                        }
+                    }
+                }
+                .disabled(!canMutate)
+                .opacity(canMutate ? 1.0 : 0.45)
+                Text(
+                    store.snapshot.remoteOs == .macOS
+                        ? "macOS 独占模式会将物理屏镜像到贴合设备比例的虚拟屏并收拢全部窗口，退出时自动解除镜像恢复原分辨率。"
+                        : "Windows 独占模式会关闭物理显示器并将窗口收拢到虚拟屏，优先原地改分辨率；退出时自动恢复物理屏。"
+                )
+                .font(.system(size: CGFloat(metrics.fontXs)))
+                .foregroundStyle(colors.subtle)
             }
 
             ControlCenterWindowFitSection(

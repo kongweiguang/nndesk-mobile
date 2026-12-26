@@ -71,6 +71,8 @@ pub struct AdaptiveDisplayState {
     pub previous_physical_display_id: Option<u16>,
     /// 发起挂载时已存在的虚拟屏 ID，用于在多块虚拟屏中精确识别新建的那块。
     pub known_virtual_ids: Vec<u16>,
+    /// 独占原地改分辨率前虚拟屏的旧尺寸，用于在物理屏保持在线（如 macOS 镜像模式）时识别同 ID 尺寸变更。
+    pub pre_resize_dimensions: Option<(u32, u32)>,
 }
 
 impl AdaptiveDisplayState {
@@ -145,6 +147,8 @@ impl AdaptiveDisplayState {
         current_active: Option<u16>,
         displays: &[DisplayDescriptor],
     ) {
+        let was_exclusive_resize = self.enabled && self.exclusive && request.exclusive;
+        let prev_vid = self.virtual_display_id.or(current_active);
         self.enabled = true;
         self.exclusive = request.exclusive;
         self.virtual_display_id = None;
@@ -172,6 +176,15 @@ impl AdaptiveDisplayState {
             .filter(|d| d.is_virtual)
             .map(|d| d.id)
             .collect();
+        self.pre_resize_dimensions = if was_exclusive_resize {
+            displays
+                .iter()
+                .find(|d| d.is_virtual && prev_vid == Some(d.id))
+                .or_else(|| displays.iter().find(|d| d.is_virtual))
+                .map(|d| (d.width, d.height))
+        } else {
+            None
+        };
     }
 
     /// 开始两段式重挂（折叠屏改分辨率或独占↔扩展切换）：
@@ -282,12 +295,29 @@ impl AdaptiveDisplayState {
                             })
                     })
                 } else {
-                    // 兼容未屏蔽物理屏的场景：仅接受新出现的虚拟屏，不被旧扩展屏误触发。
+                    // 兼容物理屏仍在线的场景（如 macOS 硬件镜像独占模式）：
+                    // 优先接受新出现的虚拟屏；若是同 ID 原地改分辨率，当新拓扑分辨率匹配请求或相对改前尺寸发生变化时立即确认。
                     virtual_ids
                         .iter()
                         .rev()
                         .find(|id| !self.known_virtual_ids.contains(id))
                         .copied()
+                        .or_else(|| {
+                            let (pw, ph) = self.pre_resize_dimensions?;
+                            let slot0 = u16::from(EXCLUSIVE_VIRTUAL_DISPLAY_SLOT);
+                            let candidate = virtual_ids
+                                .iter()
+                                .copied()
+                                .find(|id| *id == slot0)
+                                .or_else(|| virtual_ids.last().copied())?;
+                            let disp = displays.iter().find(|d| d.id == candidate)?;
+                            let matches_req = self.request.is_some_and(|req| {
+                                disp.width.abs_diff(req.width) <= 8
+                                    && disp.height.abs_diff(req.height) <= 8
+                            });
+                            let changed_from_prev = disp.width != pw || disp.height != ph;
+                            (matches_req || changed_from_prev).then_some(candidate)
+                        })
                 }
             } else {
                 virtual_ids
@@ -306,6 +336,7 @@ impl AdaptiveDisplayState {
                 self.virtual_display_id = Some(found);
                 self.pending_attach = false;
                 self.clear_pending_deadline();
+                self.pre_resize_dimensions = None;
                 self.resync_pending = false;
                 return AdaptiveTopologyAction::SwitchTo(found);
             }
@@ -544,10 +575,9 @@ impl MobileRemoteSession {
         if enabled {
             let snap = self.orchestrator.snapshot();
             if exclusive {
-                if snap.remote_os != Some(DeviceOs::Windows) {
+                if !matches!(snap.remote_os, Some(DeviceOs::Windows | DeviceOs::MacOs)) {
                     return Err(MobileError::Unsupported {
-                        reason: "当前仅 Windows 被控端支持独占虚拟屏模式（关闭物理显示器）"
-                            .to_owned(),
+                        reason: "当前仅 Windows / macOS 被控端支持独占虚拟屏模式".to_owned(),
                     });
                 }
                 let supports_vdd = snap
@@ -601,11 +631,10 @@ impl MobileRemoteSession {
                 return Ok(());
             }
 
-            // 若当前已有活跃虚拟屏（折叠屏改分辨率或独占↔扩展切换），严格走两段式：
-            // 仅发送 `detach_virtual_display`，待宿主机广播新拓扑确认旧屏彻底消失后，
-            // 再由 `on_topology` 返回 `Reattach(request)` 发送 `AttachVirtualDisplay`，彻底避免宿主机抢锁乱序。
+            // 仅同模式「独占 → 独占」改分辨率直接下发 `AttachVirtualDisplay(slot=0)` 走宿主机原地改分辨率；
+            // 「独占 → 扩展」、「扩展 → 独占」及「扩展 → 扩展」改分辨率均先走两段式卸载旧虚拟屏，避免孤立屏泄漏。
             let prev_vid_to_detach = self.with_adaptive(|state| {
-                if state.enabled && state.exclusive {
+                if state.enabled && state.exclusive && !exclusive {
                     Some(
                         state
                             .virtual_display_id

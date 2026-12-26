@@ -300,6 +300,16 @@ final class LiveRustRemoteSessionAdapter: RemoteSessionClientProtocol {
         )
     }
 
+    func setAdaptiveMobileDisplayMode(enabled: Bool, exclusive: Bool, widthPx: Int32, heightPx: Int32, refreshHz: Int32) async throws {
+        try await inner.setAdaptiveMobileDisplayMode(
+            enabled: enabled,
+            exclusive: exclusive,
+            phoneWidthPx: widthPx,
+            phoneHeightPx: heightPx,
+            refreshHz: refreshHz
+        )
+    }
+
     func setDisplayDpiScale(displayId: Int32, scalePercent: Int32) async throws {
         try await inner.setDisplayDpiScale(displayId: displayId, scalePercent: scalePercent)
     }

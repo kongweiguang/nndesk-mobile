@@ -154,6 +154,7 @@ public protocol RemoteSessionClientProtocol: Sendable {
     func createVirtualDisplay(width: Int32, height: Int32, refreshHz: Int32) async throws
     func removeVirtualDisplay(_ displayId: Int32) async throws
     func setAdaptiveMobileDisplay(enabled: Bool, widthPx: Int32, heightPx: Int32, refreshHz: Int32) async throws
+    func setAdaptiveMobileDisplayMode(enabled: Bool, exclusive: Bool, widthPx: Int32, heightPx: Int32, refreshHz: Int32) async throws
     func setDisplayDpiScale(displayId: Int32, scalePercent: Int32) async throws
     func setStreamQuality(preset: StreamQualityPreset, targetFps: Int32) async throws
     func setForceRelay(_ enabled: Bool) async throws
@@ -179,6 +180,9 @@ public protocol RemoteSessionClientProtocol: Sendable {
 
 public extension RemoteSessionClientProtocol {
     func notifyVideoFrameRendered(displayId: Int32, frameSeq: UInt64, connectionGeneration: UInt64) {}
+    func setAdaptiveMobileDisplayMode(enabled: Bool, exclusive: Bool, widthPx: Int32, heightPx: Int32, refreshHz: Int32) async throws {
+        try await setAdaptiveMobileDisplay(enabled: enabled, widthPx: widthPx, heightPx: heightPx, refreshHz: refreshHz)
+    }
     func retryVideoCompatibility() async throws {}
     func requestInputElevation() async throws {}
     func setMobileWindowFit(enabled: Bool, canvasWidthPt: Int32, canvasHeightPt: Int32, devicePixelRatioX100: Int32, isTablet: Bool) async throws {}

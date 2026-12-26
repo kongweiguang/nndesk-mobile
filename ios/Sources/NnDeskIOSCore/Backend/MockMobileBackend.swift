@@ -208,8 +208,12 @@ public final class MockRemoteSessionClient: RemoteSessionClientProtocol, @unchec
         callbacks.onSnapshotChanged(s)
     }
     public func setAdaptiveMobileDisplay(enabled: Bool, widthPx: Int32, heightPx: Int32, refreshHz: Int32) async throws {
+        try await setAdaptiveMobileDisplayMode(enabled: enabled, exclusive: false, widthPx: widthPx, heightPx: heightPx, refreshHz: refreshHz)
+    }
+    public func setAdaptiveMobileDisplayMode(enabled: Bool, exclusive: Bool, widthPx: Int32, heightPx: Int32, refreshHz: Int32) async throws {
         let s = lock.withLock {
             currentSnapshot.adaptiveDisplayEnabled = enabled
+            currentSnapshot.adaptiveDisplayExclusive = enabled && exclusive
             return currentSnapshot
         }
         callbacks.onSnapshotChanged(s)
