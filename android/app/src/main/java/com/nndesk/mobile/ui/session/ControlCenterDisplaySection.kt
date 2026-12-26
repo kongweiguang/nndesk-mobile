@@ -81,9 +81,8 @@ internal fun SessionWindowFitAutoSyncEffect(
 }
 
 /**
- * 监听横竖屏/折叠屏内外屏画布尺寸变化：当「自适应手机屏幕比例（扩展副屏）」处于激活且非过渡态时，
- * 经 `350ms` 防抖自动按最新屏幕比例重同步虚拟屏分辨率；独占超级屏跳过自动卸载重挂，
- * 避免频繁触发 Windows `MttVDD` PnP 重排与物理屏闪烁。
+ * 监听横竖屏/折叠屏内外屏画布尺寸变化：当「自适应手机屏幕比例」（扩展或独占超级屏）处于激活且非过渡态时，
+ * 经 `350ms` 防抖自动按最新屏幕比例重同步虚拟屏分辨率（宿主机优先原地秒切，不卸载虚拟屏）。
  */
 @Composable
 internal fun SessionAdaptiveDisplayAutoSyncEffect(
@@ -114,7 +113,7 @@ internal fun SessionAdaptiveDisplayAutoSyncEffect(
     var lastSyncedTarget by remember { mutableStateOf<Triple<Int, Int, Boolean>?>(null) }
 
     LaunchedEffect(enabled, exclusive, pending, supportsVirtualDisplay, canMutate, hasValidSize, targetW, targetH, targetHz) {
-        if (!enabled || exclusive || !supportsVirtualDisplay || !canMutate) {
+        if (!enabled || !supportsVirtualDisplay || !canMutate) {
             lastSyncedTarget = null
             return@LaunchedEffect
         }
@@ -123,9 +122,13 @@ internal fun SessionAdaptiveDisplayAutoSyncEffect(
         }
         val current = Triple(targetW, targetH, exclusive)
         val prev = lastSyncedTarget
-        lastSyncedTarget = current
-        if (prev != null && prev != current && prev.third == exclusive) {
+        if (prev == null) {
+            lastSyncedTarget = current
+            return@LaunchedEffect
+        }
+        if (prev != current && prev.third == exclusive) {
             delay(350L)
+            lastSyncedTarget = current
             controller.setPhoneAspectVirtualDisplay(
                 enabled = true,
                 widthPx = targetW,
@@ -133,6 +136,8 @@ internal fun SessionAdaptiveDisplayAutoSyncEffect(
                 refreshHz = targetHz,
                 exclusive = exclusive,
             )
+        } else {
+            lastSyncedTarget = current
         }
     }
 }
@@ -308,13 +313,17 @@ internal fun DisplayManagementSection(
             title = "自适应手机屏幕比例",
             subtitle = when {
                 uiState.phoneAspectVirtualDisplayPending && uiState.phoneAspectVirtualDisplayExclusive ->
-                    "正在切换 Windows 独占虚拟屏并收拢窗口…"
+                    "正在切换独占虚拟屏并收拢窗口…"
                 uiState.phoneAspectVirtualDisplayPending && !uiState.phoneAspectVirtualDisplayEnabled ->
                     "正在卸载独占虚拟屏并恢复物理显示器…"
                 uiState.phoneAspectVirtualDisplayPending ->
                     "正在挂载自适应虚拟屏…"
                 uiState.phoneAspectVirtualDisplayEnabled && uiState.phoneAspectVirtualDisplayExclusive ->
-                    "已独占虚拟屏：物理屏已关闭，全部窗口已收拢至此屏幕"
+                    if (uiState.peerOs == DeviceOsKind.MACOS) {
+                        "已独占虚拟屏：物理屏已镜像至贴合手机比例的虚拟屏"
+                    } else {
+                        "已独占虚拟屏：物理屏已关闭，全部窗口已收拢至此屏幕"
+                    }
                 else ->
                     "自动创建贴合本机全面屏比例的无黑边专属桌面"
             },
@@ -332,7 +341,9 @@ internal fun DisplayManagementSection(
             },
         )
 
-        if (uiState.capabilities.supportsVirtualDisplay && uiState.peerOs == DeviceOsKind.WINDOWS) {
+        if (uiState.capabilities.supportsVirtualDisplay &&
+            (uiState.peerOs == DeviceOsKind.WINDOWS || uiState.peerOs == DeviceOsKind.MACOS)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -357,7 +368,7 @@ internal fun DisplayManagementSection(
                     text = if (uiState.phoneAspectVirtualDisplayPending && uiState.phoneAspectVirtualDisplayExclusive) {
                         "独占切换中…"
                     } else {
-                        "独占超级屏（仅 Win）"
+                        "独占超级屏"
                     },
                     selected = uiState.phoneAspectVirtualDisplayEnabled && uiState.phoneAspectVirtualDisplayExclusive,
                     enabled = canMutate && !uiState.phoneAspectVirtualDisplayPending,
@@ -375,7 +386,11 @@ internal fun DisplayManagementSection(
                 )
             }
             Text(
-                text = "独占模式会先卸载已有扩展虚拟屏、关闭物理显示器并把窗口自动收拢到虚拟屏；断开时按被控端策略恢复物理屏。",
+                text = if (uiState.peerOs == DeviceOsKind.MACOS) {
+                    "macOS 独占模式会将物理屏镜像到贴合手机比例的虚拟屏并收拢全部窗口，退出时自动解除镜像恢复原分辨率。"
+                } else {
+                    "Windows 独占模式会关闭物理显示器并将窗口收拢到虚拟屏，折叠/转屏优先原地改分辨率；退出时自动恢复物理屏。"
+                },
                 style = typography.micro,
                 color = colors.subtle,
             )

@@ -418,6 +418,8 @@ enum LiveRustTypeMappers {
             activeDisplayId: s.activeDisplayId,
             displays: displays,
             adaptiveDisplayEnabled: s.adaptiveDisplayEnabled,
+            adaptiveDisplayExclusive: s.adaptiveDisplayExclusive,
+            adaptiveDisplayPending: s.adaptiveDisplayPending,
             adaptiveVirtualDisplayId: s.adaptiveVirtualDisplayId,
             forceRelay: s.forceRelay,
             localAudioMuted: s.localAudioMuted,

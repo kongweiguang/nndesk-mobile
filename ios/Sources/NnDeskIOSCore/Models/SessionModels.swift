@@ -254,6 +254,8 @@ public struct SessionSnapshot: Equatable, Sendable {
     public var activeDisplayId: Int32
     public var displays: [RemoteDisplayItem]
     public var adaptiveDisplayEnabled: Bool
+    public var adaptiveDisplayExclusive: Bool
+    public var adaptiveDisplayPending: Bool
     public var adaptiveVirtualDisplayId: Int32?
     public var forceRelay: Bool
     public var localAudioMuted: Bool
@@ -295,6 +297,8 @@ public struct SessionSnapshot: Equatable, Sendable {
         activeDisplayId: Int32 = 0,
         displays: [RemoteDisplayItem] = [],
         adaptiveDisplayEnabled: Bool = false,
+        adaptiveDisplayExclusive: Bool = false,
+        adaptiveDisplayPending: Bool = false,
         adaptiveVirtualDisplayId: Int32? = nil,
         forceRelay: Bool = false,
         localAudioMuted: Bool = false,
@@ -331,6 +335,8 @@ public struct SessionSnapshot: Equatable, Sendable {
         self.activeDisplayId = activeDisplayId
         self.displays = displays
         self.adaptiveDisplayEnabled = adaptiveDisplayEnabled
+        self.adaptiveDisplayExclusive = adaptiveDisplayExclusive
+        self.adaptiveDisplayPending = adaptiveDisplayPending
         self.adaptiveVirtualDisplayId = adaptiveVirtualDisplayId
         self.forceRelay = forceRelay
         self.localAudioMuted = localAudioMuted
