@@ -74,12 +74,10 @@ fn server_shaped_v2_discovery_overrides_legacy_and_respects_disabled() {
     assert!(legacy.nat_discovery.is_none());
     block_on(manager.record_health_metadata_and_persist(&legacy, Some("https://a.example"), None));
     let legacy_hint = manager.advertised_custom_relay().1;
+    // 无 nat_discovery 扩展时不再按绑定端口猜测 QAD，保持 Unknown。
     assert_eq!(
         legacy_hint.qad_state("https://relay.example"),
-        QadState::Configured {
-            host: "relay.example".to_owned(),
-            port: 7842,
-        }
+        QadState::Unknown
     );
     assert_eq!(legacy_hint.stun_sites[0].ports, [3478, 3479]);
     legacy_json["nat_discovery"] = serde_json::Value::Null;

@@ -91,109 +91,7 @@ fn humane_display_name_sanitizes_windows_gdi_device_paths_and_preserves_friendly
 }
 
 #[test]
-fn login_and_sync_gracefully_complete_when_legacy_server_returns_http_422_on_register() {
-    let dir = tempdir().expect("tempdir");
-    let keystore = Arc::new(MemoryKeystoreMock::default());
-    let rt = MobileCoreRuntime::create(
-        MobileRuntimeConfig {
-            files_dir: dir.path().join("files").to_string_lossy().into_owned(),
-            cache_dir: dir.path().join("cache").to_string_lossy().into_owned(),
-            device_name: "iPhone 16 Pro".to_owned(),
-            client_os: Some("ios".to_owned()),
-        },
-        keystore,
-    )
-    .expect("create runtime");
-    let desktop_ep = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899";
-
-    let (addr_tx, addr_rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let sys = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        sys.block_on(async move {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            addr_tx.send(listener.local_addr().unwrap()).unwrap();
-            while let Ok(Ok((mut sock, _))) =
-                tokio::time::timeout(Duration::from_secs(6), listener.accept()).await
-            {
-                let mut buf = vec![0u8; 8192];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                let req_str = String::from_utf8_lossy(&buf[..n]).into_owned();
-                let first_line = req_str.lines().next().unwrap_or("");
-
-                let (status, content_type, body) = if first_line.starts_with("POST /api/v1/auth/login")
-                {
-                    (
-                        "200 OK",
-                        "application/json",
-                        r#"{"token":"tok_v010","expires_at":"2030-01-01T00:00:00Z","user":{"id":"u1","username":"kong"}}"#
-                            .to_owned(),
-                    )
-                } else if first_line.starts_with("GET /api/v1/health") {
-                    (
-                        "200 OK",
-                        "application/json",
-                        r#"{"status":"ok","version":"0.1.0","relay_url":null,"embedded_relay_enabled":false,"registration_mode":"open"}"#
-                            .to_owned(),
-                    )
-                } else if first_line.starts_with("POST /api/v1/devices/register") {
-                    (
-                        "422 Unprocessable Entity",
-                        "text/plain; charset=utf-8",
-                        "Failed to deserialize the JSON body into the target type: os: unknown variant `ios`"
-                            .to_owned(),
-                    )
-                } else if first_line.starts_with("GET /api/v1/devices") {
-                    (
-                        "200 OK",
-                        "application/json",
-                        format!(
-                            r#"{{"devices":[{{"endpoint_id":"{desktop_ep}","name":"Office-Win11","os":"windows","favorite":true,"wol_mac":null,"wol_broadcast":null,"relay_url":null,"direct_addrs":["192.168.1.20:9999"],"last_seen_at":"2026-12-09T00:00:00Z","online":true}}]}}"#
-                        ),
-                    )
-                } else {
-                    ("200 OK", "application/json", r#"{"ok":true}"#.to_owned())
-                };
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-            }
-        });
-    });
-
-    let srv_addr = addr_rx.recv().unwrap();
-    let base_url = format!("http://{srv_addr}");
-
-    let snap = pollster_block_on(Arc::clone(&rt).login_account(
-        base_url,
-        "kong".to_owned(),
-        "secret123".to_owned(),
-    ))
-    .expect("iOS login against legacy v0.1.0 server returning HTTP 422 must succeed");
-    assert!(snap.signed_in);
-    assert_eq!(snap.synced_host_count, 1);
-    assert!(
-        snap.sync_summary.contains("兼容旧服只读列表"),
-        "sync_summary should clearly report legacy fallback mode, got: {}",
-        snap.sync_summary
-    );
-
-    let synced_devices =
-        pollster_block_on(Arc::clone(&rt).sync_account_devices()).expect("sync devices");
-    assert_eq!(synced_devices.len(), 1);
-    assert_eq!(synced_devices[0].endpoint_id, desktop_ep);
-    assert!(
-        !synced_devices[0].same_account_trusted,
-        "legacy server without controller registration must keep same_account_trusted = false"
-    );
-}
-
-#[test]
-fn logout_clears_advertised_custom_relay_legacy_mode_and_transport_hint() {
+fn logout_clears_advertised_custom_relay_and_transport_hint() {
     let dir = tempdir().expect("tempdir");
     let keystore = Arc::new(MemoryKeystoreMock::default());
     let rt = MobileCoreRuntime::create(
@@ -236,14 +134,14 @@ fn logout_clears_advertised_custom_relay_legacy_mode_and_transport_hint() {
                     (
                         "200 OK",
                         "application/json",
-                        r#"{"status":"ok","version":"0.1.0","relay_url":"http://127.0.0.1:3340","relay_quic_port":7842,"relay_quic_cert_pem":null,"embedded_relay_enabled":true,"registration_mode":"open"}"#
+                        r#"{"status":"ok","version":"0.2.0","relay_url":"http://127.0.0.1:3340","relay_quic_port":7842,"relay_quic_cert_pem":null,"embedded_relay_enabled":true,"registration_mode":"open","nat_discovery":{"version":2,"stun_sites":[],"qad":[{"relay_url":"http://127.0.0.1:3340","host":"127.0.0.1","port":7842}]}}"#
                             .to_owned(),
                     )
                 } else if first_line.starts_with("POST /api/v1/devices/register") {
                     (
-                        "422 Unprocessable Entity",
-                        "text/plain; charset=utf-8",
-                        "os: unknown variant `ios`".to_owned(),
+                        "200 OK",
+                        "application/json",
+                        "{}".to_owned(),
                     )
                 } else if first_line.starts_with("GET /api/v1/devices") {
                     (
@@ -273,7 +171,6 @@ fn logout_clears_advertised_custom_relay_legacy_mode_and_transport_hint() {
     ))
     .expect("login");
     assert!(snap.signed_in);
-    assert!(rt.is_legacy_server_mode());
     let (adv_before, hint_before) = rt.advertised_custom_relay();
     assert_eq!(adv_before.as_deref(), Some("http://127.0.0.1:3340"));
     let relay_url = "http://127.0.0.1:3340";
@@ -294,7 +191,6 @@ fn logout_clears_advertised_custom_relay_legacy_mode_and_transport_hint() {
 
     pollster_block_on(Arc::clone(&rt).logout_account()).expect("logout");
 
-    assert!(!rt.is_legacy_server_mode());
     let (adv_after, hint_after) = rt.advertised_custom_relay();
     assert_eq!(adv_after, None);
     assert_eq!(hint_after, CustomRelayHint::default());
@@ -492,7 +388,6 @@ fn register_controller_400_validation_error_is_not_misclassified_as_legacy_serve
     ))
     .expect_err("non-legacy 400 validation error must surface instead of silent legacy fallback");
     assert!(format!("{err}").contains("direct_addrs"));
-    assert!(!rt.is_legacy_server_mode());
 }
 
 #[test]

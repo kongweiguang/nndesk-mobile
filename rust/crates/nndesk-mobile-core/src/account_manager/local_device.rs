@@ -141,9 +141,6 @@ impl MobileAccountManager {
         let _sync = self.sync_lock.lock().await;
         self.ensure_operation_context_current(context).await?;
         match &context.identity {
-            AccountIdentityState::PendingIdentityResolution => {
-                return Err(Self::pending_identity_error());
-            }
             AccountIdentityState::SignedOut => {
                 let _op = self.session_op_lock.lock().await;
                 self.ensure_operation_context_current_locked(context)?;

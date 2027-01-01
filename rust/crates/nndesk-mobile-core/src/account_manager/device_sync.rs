@@ -21,8 +21,8 @@ use super::{
 use crate::{
     error::MobileError,
     server_client::{
-        ControllerRegisterOutcome, MobileServerClient, RegisterControllerRequest, ServerAuthDto,
-        ServerHealthDto, ServerNatDiscoveryDto, parse_pem_certs_to_der,
+        MobileServerClient, RegisterControllerRequest, ServerAuthDto, ServerHealthDto,
+        ServerNatDiscoveryDto, parse_pem_certs_to_der,
     },
     types::default_mobile_device_name,
 };
@@ -72,7 +72,7 @@ impl MobileAccountManager {
     /// 将设备对账和凭据持久化收敛到代次锁内，避免在途同步覆盖新账号或较新的健康发现。
     async fn sync_devices_with_account(
         &self,
-        mut stored: StoredMobileAccount,
+        stored: StoredMobileAccount,
         device_name: &str,
         local_addr: &PeerAddress,
         expected_generation: u64,
@@ -85,29 +85,13 @@ impl MobileAccountManager {
             });
         }
         let client = self.client_for_stored_account(&stored);
-        if stored
-            .user_id
-            .as_deref()
-            .is_none_or(|id| id.trim().is_empty())
-        {
-            let me = match client.me(&stored.server_url, &stored.token).await {
-                Ok(me) => me,
-                Err(err) => {
-                    return Err(self
-                        .handle_sync_error(err, expected_generation, is_login_commit)
-                        .await);
-                }
-            };
-            stored.user_id = Some(me.id);
+        if stored.user_id.trim().is_empty() {
+            return Err(MobileError::AuthFailed {
+                reason: "账号用户标识缺失，请重新登录".to_owned(),
+            });
         }
-        let user_id = stored
-            .user_id
-            .clone()
-            .filter(|id| !id.trim().is_empty())
-            .ok_or_else(|| MobileError::AuthFailed {
-                reason: "服务器未返回账号用户标识".to_owned(),
-            })?;
-        let outcome = match client
+        let user_id = stored.user_id.clone();
+        let registered_dto = match client
             .register_controller_device(
                 &stored.server_url,
                 &stored.token,
@@ -127,22 +111,16 @@ impl MobileAccountManager {
             )
             .await
         {
-            Ok(outcome) => outcome,
+            Ok(dto) => dto,
             Err(err) => {
                 return Err(self
                     .handle_sync_error(err, expected_generation, is_login_commit)
                     .await);
             }
         };
-        let (legacy_mode, register_local_name) = match outcome {
-            // 注册接口天然对应本机主控端点，响应体 DTO 即本机权威快照；仅过滤空名/占位名。
-            ControllerRegisterOutcome::Registered(dto) => (
-                false,
-                dto.as_ref()
-                    .and_then(|dto| authoritative_pulled_device_name(&dto.name)),
-            ),
-            ControllerRegisterOutcome::LegacyServerFallback => (true, None),
-        };
+        let register_local_name = registered_dto
+            .as_ref()
+            .and_then(|dto| authoritative_pulled_device_name(&dto.name));
 
         let env = match client
             .list_host_devices(&stored.server_url, &stored.token)
@@ -180,22 +158,13 @@ impl MobileAccountManager {
         }
         let pulled_local_name = env_local_name.or(register_local_name);
 
-        if legacy_mode {
-            self.diagnostics.record(
-                "account",
-                "自建服务端拒绝移动端 controller 注册，已降级为兼容旧服只读列表模式（请升级 nndesk-server 至 v0.1.1+ 开启同账号免密直连）",
-            );
-        }
-
         let now = Utc::now();
         let mut trusted_host_endpoints = HashSet::new();
         let mut persisted_trusted = Vec::new();
         for host in &hosts {
             let ep_str = host.endpoint_id.as_str().to_owned();
-            if !legacy_mode {
-                trusted_host_endpoints.insert(ep_str.clone());
-                persisted_trusted.push(ep_str);
-            }
+            trusted_host_endpoints.insert(ep_str.clone());
+            persisted_trusted.push(ep_str);
         }
         let cloud_host_endpoints = hosts
             .iter()
@@ -203,15 +172,11 @@ impl MobileAccountManager {
             .collect::<Vec<_>>();
 
         let mut updated = stored;
-        updated.user_id = Some(user_id);
-        updated.legacy_server_mode = legacy_mode;
+        updated.user_id = user_id;
         updated.synced_host_count = hosts.len();
         updated.last_synced_unix_secs = Some(now.timestamp());
         updated.trusted_host_endpoints = persisted_trusted;
-        let scope = AccountScope::new(
-            updated.server_url.clone(),
-            updated.user_id.clone().unwrap_or_default(),
-        );
+        let scope = AccountScope::new(updated.server_url.clone(), updated.user_id.clone());
 
         let _op = self.session_op_lock.lock().await;
         if self.current_generation() != expected_generation {
@@ -261,7 +226,6 @@ impl MobileAccountManager {
             guard.discovered_stun_ports = updated.relay_stun_ports;
             guard.discovered_nat_discovery = updated.nat_discovery.clone();
             guard.discovered_cert_pem = updated.relay_quic_cert_pem.clone();
-            guard.legacy_server_mode = updated.legacy_server_mode;
             guard.synced_host_count = updated.synced_host_count;
             guard.last_synced_unix_secs = updated.last_synced_unix_secs;
             guard.peer_hints = peer_hints;
@@ -326,7 +290,7 @@ impl MobileAccountManager {
         let username = auth.user.username;
         Ok(StoredMobileAccount {
             server_url: clean_url.to_owned(),
-            user_id: Some(user_id),
+            user_id,
             username,
             token: auth.token,
             relay_url,
@@ -334,7 +298,6 @@ impl MobileAccountManager {
             relay_stun_ports,
             relay_quic_cert_pem,
             nat_discovery,
-            legacy_server_mode: false,
             synced_host_count: 0,
             last_synced_unix_secs: None,
             trusted_host_endpoints: Vec::new(),

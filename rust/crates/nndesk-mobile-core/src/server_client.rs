@@ -1,8 +1,7 @@
 //! 移动端自建 `nndesk-server` 异步 HTTP/JSON 客户端：
 //! - 统一采用 `rustls`（`ring` 加密引擎 + `webpki-roots` Mozilla 根证书库 + 可选服务器自签 PEM 固定）构造 `tls_backend_preconfigured`，
 //!   彻底根治 Android 无 `rustls-platform-verifier` Java 类导致的 HTTPS 握手崩溃；
-//! - 原生对接 `@server-auth` 的 `os = "ios" | "android", role = "controller"` 绑定与 `DELETE /api/v1/devices/{endpoint_id}` 退出吊销，
-//!   同时对未升级旧版 `nndesk-server` 返回的 HTTP 400 / 422 实现自动优雅降级（仅拉取主机列表不阻断登录）。
+//! - 原生对接 `@server-auth` 的 `os = "ios" | "android", role = "controller"` 绑定与 `DELETE /api/v1/devices/{endpoint_id}` 退出吊销。
 //!
 //! @author kongweiguang
 
@@ -67,7 +66,7 @@ pub struct ServerHealthDto {
     pub version: String,
     pub relay_url: Option<String>,
     pub embedded_relay_enabled: bool,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
+    #[serde(default)]
     pub registration_mode: String,
     #[serde(default)]
     pub relay_quic_port: Option<u16>,
@@ -108,14 +107,6 @@ pub struct ServerQadEndpointDto {
     pub relay_url: String,
     pub host: String,
     pub port: u16,
-}
-
-/// 旧版/部分网关可能把未声明的 registration_mode 编码为 null；与缺失字段一样归为 unknown。
-fn deserialize_null_default<'de, D>(deserializer: D) -> Result<String, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 /// 用户概要信息。
@@ -203,18 +194,6 @@ pub struct PatchMobileDeviceRequest {
     pub wol_broadcast: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wol_port: Option<Option<u16>>,
-}
-
-/// 移动端注册为主控节点的结果：区分新版服务端成功绑定与旧版服务端 400/422 优雅降级。
-///
-/// 新版服务端 2xx 响应会返回本机主控的权威设备快照；兼容空响应或仅返回 `{}` 的旧网关处理为 `None`，
-/// 使调用方仍可回退到后续 `list_host_devices` 拉取权威名称。
-// 保留 `Option<ServerDeviceDto>` 直接值契约供调用方按 Some(dto) 提取权威快照，且仅同步单次路径内短时存在。
-#[allow(clippy::large_enum_variant)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ControllerRegisterOutcome {
-    Registered(Option<ServerDeviceDto>),
-    LegacyServerFallback,
 }
 
 #[derive(Serialize)]
@@ -353,18 +332,15 @@ impl MobileServerClient {
 
     /// 将本移动设备以 `os = "ios" | "android", role = "controller"` 幂等注册至自建服以注入同账号免 PIN 信任。
     ///
-    /// 设计原因与约束：
-    /// - 尚未升级支持移动端枚举的旧版 `nndesk-server`（如 v0.1.0）在 Axum 反序列化或字段校验阶段拒绝
-    ///   `os = "ios" | "android"` 或 `role = "controller"` 时，会返回 `422 Unprocessable Entity` 或指向
-    ///   `os`/`role` 的 `400 Bad Request`；
-    /// - 仅对此类明确的旧服兼容拒绝优雅降级返回 `LegacyServerFallback`，避免把新版服务端因其他参数错误
-    ///   返回的 `400` 误吞为旧服降级而掩盖真实故障。
+    /// 成功时返回服务端响应中的本机权威设备快照；若网关返回空响应或无设备体则为 `None`，
+    /// 调用方可继续由随后的 `list_host_devices` 拉取权威名称。非 2xx 响应一律按结构化错误上报，
+    /// 不再静默降级为只读旧服模式。
     pub async fn register_controller_device(
         &self,
         server_url: &str,
         token: &str,
         req: &RegisterControllerRequest,
-    ) -> Result<ControllerRegisterOutcome, MobileError> {
+    ) -> Result<Option<ServerDeviceDto>, MobileError> {
         let base = Self::normalize_base_url(server_url)?;
         let url = format!("{base}/api/v1/devices/register");
         let json_bytes = serde_json::to_vec(req).map_err(|err| MobileError::Protocol {
@@ -381,10 +357,8 @@ impl MobileServerClient {
             .map_err(|err| MobileError::network(format!("请求自建服务器失败：{err}")))?;
 
         let status = resp.status();
+        let body = resp.bytes().await.unwrap_or_default();
         if status.is_success() {
-            // 新版服务端返回 `ServerDeviceDto` 作为本机主控权威快照；空响应/`null`/畸形兼容体一律降为 `None`，
-            // 不阻断后续设备列表同步，也避免把兼容旧网关的 200 误判为注册失败。
-            let body = resp.bytes().await.unwrap_or_default();
             let dto = if body.iter().all(u8::is_ascii_whitespace) {
                 None
             } else {
@@ -392,11 +366,7 @@ impl MobileServerClient {
                     .ok()
                     .flatten()
             };
-            return Ok(ControllerRegisterOutcome::Registered(dto));
-        }
-        let body = resp.bytes().await.unwrap_or_default();
-        if is_legacy_controller_register_error(status, &body) {
-            return Ok(ControllerRegisterOutcome::LegacyServerFallback);
+            return Ok(dto);
         }
         Err(decode_api_error(status, &body))
     }
@@ -535,47 +505,7 @@ impl MobileServerClient {
     }
 }
 
-/// 判定 `POST /api/v1/devices/register` 的非 2xx 响应是否属于旧版服务端不支持移动端 `os`/`role` 枚举的兼容拒绝。
-///
-/// 设计原因与约束：
-/// - `422 Unprocessable Entity` 是旧版 Axum JSON 反序列化拒绝 `ios` / `android` / `controller` 的典型特征，直接判定为旧服降级；
-/// - `400 Bad Request` 仅在非结构化旧响应体，或错误内容明确涉及 `os` / `role` / `ios` / `android` / `controller` 时才视为旧服降级，
-///   避免新版服务端因其他参数错误（如非法中继 URL 或过多直连地址）返回 `400` 时被静默误判为“兼容旧服只读列表”。
-pub(crate) fn is_legacy_controller_register_error(status: StatusCode, raw: &[u8]) -> bool {
-    if status == StatusCode::UNPROCESSABLE_ENTITY {
-        return true;
-    }
-    if status != StatusCode::BAD_REQUEST {
-        return false;
-    }
-    let Ok(env) = serde_json::from_slice::<ErrorEnvelope>(raw) else {
-        return true;
-    };
-    let haystack = format!("{} {}", env.error.code, env.error.message).to_ascii_lowercase();
-    // 严禁使用裸 `"os"` 子串（会误命中 `"empty host"` / `"invalid host"`），只匹配精确字段/枚举词元。
-    [
-        "invalid_os",
-        "unsupported os",
-        "\"os\"",
-        "`os`",
-        " os ",
-        "invalid_role",
-        "\"role\"",
-        "`role`",
-        " role ",
-        "ios",
-        "android",
-        "controller",
-        "unknown variant",
-        "不支持的操作系统",
-        "不支持的设备角色",
-    ]
-    .iter()
-    .any(|kw| haystack.contains(kw))
-}
-
 /// 将服务端 `registration_mode` 归一化为移动端策略枚举字符串（`open` / `invite` / `closed` / `unknown`）。
-/// 旧版服务端或未识别值返回 `unknown`，移动端据此保留邀请码可选输入并依赖结构化错误兜底。
 pub fn normalize_registration_mode(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "open" => "open",
@@ -585,23 +515,12 @@ pub fn normalize_registration_mode(raw: &str) -> &'static str {
     }
 }
 
-/// 识别结构化注册错误码，以及旧版服务端仅返回中文 403 文本时的等价语义。
-fn classify_registration_error(code: &str, message: &str) -> Option<&'static str> {
-    let code = code.trim().to_ascii_lowercase();
-    if code == "invite_code_invalid"
-        || message.contains("邀请码无效")
-        || message.contains("邀请码缺失")
-    {
-        Some("invite_code_invalid")
-    } else if matches!(
-        code.as_str(),
-        "registration_closed" | "registration_disabled"
-    ) || message.contains("注册已关闭")
-        || message.contains("已关闭新账号注册")
-    {
-        Some("registration_closed")
-    } else {
-        None
+/// 仅识别结构化注册错误码，避免耦合服务端本地化提示文案。
+fn classify_registration_error(code: &str) -> Option<&'static str> {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "invite_code_invalid" => Some("invite_code_invalid"),
+        "registration_closed" | "registration_disabled" => Some("registration_closed"),
+        _ => None,
     }
 }
 
@@ -620,7 +539,7 @@ fn decode_api_error(status: StatusCode, raw: &[u8]) -> MobileError {
             Some(secs) => format!("{}（请 {} 秒后重试）", env.error.message, secs),
             None => env.error.message,
         };
-        if let Some(kind) = classify_registration_error(&env.error.code, &detail) {
+        if let Some(kind) = classify_registration_error(&env.error.code) {
             return registration_error(kind, detail);
         }
         return match status {
@@ -635,12 +554,7 @@ fn decode_api_error(status: StatusCode, raw: &[u8]) -> MobileError {
         };
     }
     let raw_text = String::from_utf8_lossy(raw);
-    if status == StatusCode::FORBIDDEN
-        && let Some(kind) = classify_registration_error("", &raw_text)
-    {
-        return registration_error(kind, raw_text.into_owned());
-    }
-    // 非 JSON 旧版网关/代理也可能直接返回 401/404，按 HTTP 状态保持与结构化错误一致的分类。
+    // 非 JSON 网关/代理也可能直接返回 401/404，按 HTTP 状态保持与结构化错误一致的分类。
     let detail = {
         let trimmed = raw_text.trim();
         if trimmed.is_empty() {
@@ -698,18 +612,12 @@ mod tests {
             other => panic!("expected registration closed, got {other:?}"),
         }
 
-        let legacy_invite = decode_api_error(StatusCode::FORBIDDEN, "邀请码无效或缺失".as_bytes());
+        // 未携带结构化错误码的 403 文本不再按中文子串猜测，统一归为权限拒绝。
+        let plain_forbidden =
+            decode_api_error(StatusCode::FORBIDDEN, "邀请码无效或缺失".as_bytes());
         assert!(matches!(
-            legacy_invite,
-            MobileError::InviteCodeInvalid { .. }
-        ));
-        let legacy_closed = decode_api_error(
-            StatusCode::FORBIDDEN,
-            r#"{"error":{"code":"forbidden","message":"已关闭新账号注册"}}"#.as_bytes(),
-        );
-        assert!(matches!(
-            legacy_closed,
-            MobileError::RegistrationClosed { .. }
+            plain_forbidden,
+            MobileError::PermissionDenied { .. }
         ));
     }
 
@@ -773,23 +681,22 @@ mod tests {
     }
 
     #[test]
-    fn health_without_registration_mode_is_legacy_unknown_instead_of_parse_failure() {
+    fn health_without_registration_mode_defaults_to_unknown_and_rejects_null() {
         let dto: ServerHealthDto = serde_json::from_str(
-            r#"{"status":"ok","version":"0.1.0","relay_url":null,"embedded_relay_enabled":false}"#,
+            r#"{"status":"ok","version":"0.2.0","relay_url":null,"embedded_relay_enabled":false}"#,
         )
-        .expect("legacy health should deserialize");
+        .expect("missing registration_mode should default");
         assert_eq!(
             normalize_registration_mode(&dto.registration_mode),
             "unknown"
         );
 
-        let null_dto: ServerHealthDto = serde_json::from_str(
-            r#"{"status":"ok","version":"0.1.0","relay_url":null,"embedded_relay_enabled":false,"registration_mode":null}"#,
-        )
-        .expect("null registration mode should be legacy-compatible");
-        assert_eq!(
-            normalize_registration_mode(&null_dto.registration_mode),
-            "unknown"
+        assert!(
+            serde_json::from_str::<ServerHealthDto>(
+                r#"{"status":"ok","version":"0.2.0","relay_url":null,"embedded_relay_enabled":false,"registration_mode":null}"#,
+            )
+            .is_err(),
+            "null registration_mode is no longer silently accepted"
         );
     }
 }

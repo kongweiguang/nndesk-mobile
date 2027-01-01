@@ -40,7 +40,7 @@ fn queued_account_mutation_with_shared_endpoint_never_uses_new_account_credentia
 
     let mut stored_b = account();
     stored_b.server_url = base_b.clone();
-    stored_b.user_id = Some("u-b".to_string());
+    stored_b.user_id = "u-b".to_string();
     stored_b.username = "bob".to_string();
     stored_b.token = "token-b".to_string();
     let endpoint = resolved.endpoint_id.as_str().to_string();
@@ -101,7 +101,7 @@ fn queued_local_rename_rechecks_context_before_http_or_local_write() {
     let context = operation_context(&manager);
     let mut stored_b = account();
     stored_b.server_url = base_b.clone();
-    stored_b.user_id = Some("u-b".to_string());
+    stored_b.user_id = "u-b".to_string();
     stored_b.token = "token-b".to_string();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -135,9 +135,9 @@ fn queued_local_rename_rechecks_context_before_http_or_local_write() {
     assert!(state_b.lock().unwrap().requests.is_empty());
 }
 
-/// 旧 Vault 缺少 user_id 时返回可恢复的 Conflict，严禁静默写本地名称。
+/// 会话缺少有效 user_id（空串）时一律按未登录处理，不再进入 Pending 中间态。
 #[test]
-fn pending_legacy_identity_never_falls_back_to_local_rename() {
+fn empty_user_id_is_treated_as_signed_out() {
     let store = Arc::new(FakeLocalNameStore::default());
     let manager = manager_with_name_store(
         Arc::new(FakeDeviceRepo::default()),
@@ -146,26 +146,10 @@ fn pending_legacy_identity_never_falls_back_to_local_rename() {
     );
     let mut stored = account();
     stored.server_url = "http://127.0.0.1:1".to_string();
-    stored.user_id = None;
+    stored.user_id = String::new();
     manager.state.lock().unwrap().session = Some(stored);
     let context = operation_context(&manager);
 
-    assert!(matches!(
-        context.identity,
-        AccountIdentityState::PendingIdentityResolution
-    ));
+    assert!(matches!(context.identity, AccountIdentityState::SignedOut));
     assert!(manager.active_account_scope().is_none());
-    assert!(manager.snapshot().signed_in);
-    assert!(
-        manager
-            .snapshot()
-            .sync_summary
-            .contains("正在联网确认账号身份")
-    );
-    let result = block_on(
-        manager.rename_local_device_with_context("Must Not Persist".to_string(), &context),
-    );
-
-    assert!(matches!(result, Err(MobileError::Conflict { .. })));
-    assert!(store.persisted.lock().unwrap().is_empty());
 }

@@ -22,10 +22,8 @@ impl MobileAccountManager {
                 let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 let session = guard.session.clone();
                 let scope = session.as_ref().and_then(|sess| {
-                    sess.user_id
-                        .as_deref()
-                        .filter(|id| !id.trim().is_empty())
-                        .map(|id| AccountScope::new(sess.server_url.clone(), id))
+                    let id = sess.user_id.trim();
+                    (!id.is_empty()).then(|| AccountScope::new(sess.server_url.clone(), id))
                 });
                 (session, scope)
             };

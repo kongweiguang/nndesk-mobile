@@ -1,4 +1,4 @@
-//! 账号身份三态与设备操作上下文：入口捕获后，等待锁、HTTP 和本地提交必须沿用同一份凭据。
+//! 账号身份两态与设备操作上下文：入口捕获后，等待锁、HTTP 和本地提交必须沿用同一份凭据。
 //!
 //! @author kongweiguang
 
@@ -7,11 +7,10 @@ use nndesk_domain::AccountScope;
 use super::{AccountMemoryState, MobileAccountManager, StoredMobileAccount};
 use crate::error::MobileError;
 
-/// 账号身份三态：旧 Vault 恢复后但 `/me` 尚未补齐 `user_id` 时不得按未登录处理。
+/// 账号身份两态：`StoredMobileAccount.user_id` 已为必填字段，不再保留身份待补齐中间态。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum AccountIdentityState {
     SignedOut,
-    PendingIdentityResolution,
     SignedIn(AccountScope),
 }
 
@@ -30,19 +29,17 @@ pub(crate) struct LocalOperationGuard<'a> {
 }
 
 impl MobileAccountManager {
-    /// 返回当前账号身份三态；Pending 与 SignedOut 必须由调用方显式区分。
+    /// 返回当前账号身份状态。
     pub(crate) fn account_identity_state(&self) -> AccountIdentityState {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         Self::identity_state_from(&guard)
     }
 
-    /// 返回已完整解析的账号范围；身份待确认时返回 `None`，但不代表已退出。
+    /// 返回当前已登录的账号范围。
     pub fn active_account_scope(&self) -> Option<AccountScope> {
         match self.account_identity_state() {
             AccountIdentityState::SignedIn(scope) => Some(scope),
-            AccountIdentityState::SignedOut | AccountIdentityState::PendingIdentityResolution => {
-                None
-            }
+            AccountIdentityState::SignedOut => None,
         }
     }
 
@@ -99,13 +96,6 @@ impl MobileAccountManager {
         self.ensure_operation_context_current_locked(context)
     }
 
-    /// 旧账号身份尚未补齐时返回可恢复提示，严禁静默落入本地写/删分支。
-    pub(crate) fn pending_identity_error() -> MobileError {
-        MobileError::Conflict {
-            reason: "账号身份正在恢复，请联网同步确认账号后重试；本次设备修改未执行".to_string(),
-        }
-    }
-
     /// 调用方已持有会话锁时使用，保证代次与凭据来自同一个提交边界。
     fn capture_operation_context_locked(&self) -> AccountOperationContext {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -116,19 +106,15 @@ impl MobileAccountManager {
         }
     }
 
-    /// 只根据当前会话推导身份，缺失 user_id 时明确返回 Pending 而非 SignedOut。
+    /// 只根据当前会话推导身份；`user_id` 为必填字段，空白视为未登录。
     fn identity_state_from(guard: &AccountMemoryState) -> AccountIdentityState {
         let Some(session) = guard.session.as_ref() else {
             return AccountIdentityState::SignedOut;
         };
-        let Some(user_id) = session
-            .user_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        else {
-            return AccountIdentityState::PendingIdentityResolution;
-        };
+        let user_id = session.user_id.trim();
+        if user_id.is_empty() {
+            return AccountIdentityState::SignedOut;
+        }
         AccountIdentityState::SignedIn(AccountScope::new(session.server_url.clone(), user_id))
     }
 }

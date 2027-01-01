@@ -19,7 +19,7 @@ use nndesk_application::ports::storage::{DeviceRepository, SettingsStore};
 use nndesk_domain::{AccountScope, Device, DeviceDiscoverySource, DeviceStatus, EndpointIdentity};
 
 use crate::{
-    account_manager::{AccountIdentityState, AccountOperationContext, MobileAccountManager},
+    account_manager::{AccountIdentityState, AccountOperationContext},
     error::MobileError,
     runtime::MobileCoreRuntime,
     session::MobileRemoteSession,
@@ -150,8 +150,7 @@ impl MobileCoreRuntime {
             AccountIdentityState::SignedIn(scope) => {
                 (self.device_repo.list_account_devices(&scope).await?, true)
             }
-            // 旧 Vault 身份待确认时只读明确属于用户本地维护的设备，绝不冒充已退出读账号表。
-            AccountIdentityState::SignedOut | AccountIdentityState::PendingIdentityResolution => {
+            AccountIdentityState::SignedOut => {
                 (self.device_repo.list_local_devices().await?, false)
             }
         };
@@ -245,9 +244,6 @@ impl MobileCoreRuntime {
                         reason: "目标设备已不在当前账号设备列表中，请刷新后重试".to_string(),
                     })?;
                 Ok((device, Some(scope.clone())))
-            }
-            AccountIdentityState::PendingIdentityResolution => {
-                Err(MobileAccountManager::pending_identity_error())
             }
             AccountIdentityState::SignedOut => Ok((self.load_local_device(id).await?, None)),
         }

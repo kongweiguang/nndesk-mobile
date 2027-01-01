@@ -1,6 +1,6 @@
 //! 移动端自建服务器账号会话管理与受控主机同步协调器（`MobileAccountManager`）：
 //! - 通过 `EncryptedSecretVault` 加密保存与恢复 Bearer Token 及 QAD 证书固定信息；
-//! - 登录/同步时自动上报 `os = "ios" | "android", role = "controller"`（遇旧版服务端 400 平滑降级）；
+//! - 登录/同步时自动上报 `os = "ios" | "android", role = "controller"`；
 //! - 设备列表同步、过滤与 Vault 凭据持久化辅助逻辑拆入 `account_manager/device_sync.rs`，保持单文件 <= 490 行。
 //!
 //! @author kongweiguang
@@ -52,7 +52,7 @@ pub(super) const MOBILE_ACCOUNT_VAULT_KEY: &str = "nndesk/mobile/account/session
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct StoredMobileAccount {
     pub(super) server_url: String,
-    pub(super) user_id: Option<String>,
+    pub(super) user_id: String,
     pub(super) username: String,
     pub(super) token: String,
     pub(super) relay_url: Option<String>,
@@ -64,8 +64,6 @@ pub(crate) struct StoredMobileAccount {
     pub(super) relay_quic_cert_pem: Option<String>,
     #[serde(default)]
     pub(super) nat_discovery: Option<ServerNatDiscoveryDto>,
-    #[serde(default)]
-    pub(super) legacy_server_mode: bool,
     #[serde(default)]
     pub(super) synced_host_count: usize,
     #[serde(default)]
@@ -86,7 +84,6 @@ pub(super) struct AccountMemoryState {
     pub(super) discovered_cert_pem: Option<String>,
     pub(super) last_synced_unix_secs: Option<i64>,
     pub(super) synced_host_count: usize,
-    pub(super) legacy_server_mode: bool,
     pub(super) peer_hints: HashMap<String, PeerAddress>,
     pub(super) trusted_host_endpoints: HashSet<String>,
     pub(super) cloud_controllers: Vec<CloudControllerEntry>,
@@ -194,7 +191,6 @@ impl MobileAccountManager {
         let hint = discovery_hint(
             stored.relay_url.as_deref(),
             stored.relay_stun_ports,
-            stored.relay_quic_port,
             stored.relay_quic_cert_pem.as_deref(),
             stored.nat_discovery.as_ref(),
         );
@@ -207,17 +203,7 @@ impl MobileAccountManager {
         let Some(sess) = &guard.session else {
             return MobileAccountSnapshot::default();
         };
-        let identity_resolved = sess
-            .user_id
-            .as_deref()
-            .is_some_and(|id| !id.trim().is_empty());
-        let mode_note = if !identity_resolved {
-            "正在联网确认账号身份，暂停账号设备写入"
-        } else if guard.legacy_server_mode {
-            "兼容旧服只读列表"
-        } else {
-            "同账号免密已就绪"
-        };
+        let mode_note = "同账号免密已就绪";
         let use_discovered = discovered_matches_session(&guard, sess);
         let relay_url = sess.relay_url.clone().or_else(|| {
             if use_discovered {
@@ -243,59 +229,42 @@ impl MobileAccountManager {
         }
     }
 
-    /// 查询当前账号是否处于兼容旧版服务端的只读列表降级模式。
-    pub fn is_legacy_server_mode(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .legacy_server_mode
-    }
-
     /// 提取自建服务器通告的自定义中继 URL 与 QAD 证书提示，供 Iroh 端点热切换使用。
     /// STUN 域名留给端点绑定时解析，避免在账号状态锁内等待 DNS。
     pub fn advertised_custom_relay(&self) -> (Option<String>, CustomRelayHint) {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let (relay_url, stun_ports, quic_port, cert_pem, nat_discovery) =
-            if let Some(session) = &guard.session {
-                if discovered_matches_session(&guard, session) {
-                    (
-                        session
-                            .relay_url
-                            .clone()
-                            .or_else(|| guard.discovered_relay_url.clone()),
-                        session.relay_stun_ports.or(guard.discovered_stun_ports),
-                        session.relay_quic_port.or(guard.discovered_quic_port),
-                        session
-                            .relay_quic_cert_pem
-                            .as_deref()
-                            .or(guard.discovered_cert_pem.as_deref()),
-                        session.nat_discovery.as_ref(),
-                    )
-                } else {
-                    (
-                        session.relay_url.clone(),
-                        session.relay_stun_ports,
-                        session.relay_quic_port,
-                        session.relay_quic_cert_pem.as_deref(),
-                        session.nat_discovery.as_ref(),
-                    )
-                }
+        let (relay_url, stun_ports, cert_pem, nat_discovery) = if let Some(session) = &guard.session
+        {
+            if discovered_matches_session(&guard, session) {
+                (
+                    session
+                        .relay_url
+                        .clone()
+                        .or_else(|| guard.discovered_relay_url.clone()),
+                    session.relay_stun_ports.or(guard.discovered_stun_ports),
+                    session
+                        .relay_quic_cert_pem
+                        .as_deref()
+                        .or(guard.discovered_cert_pem.as_deref()),
+                    session.nat_discovery.as_ref(),
+                )
             } else {
                 (
-                    guard.discovered_relay_url.clone(),
-                    guard.discovered_stun_ports,
-                    guard.discovered_quic_port,
-                    guard.discovered_cert_pem.as_deref(),
-                    guard.discovered_nat_discovery.as_ref(),
+                    session.relay_url.clone(),
+                    session.relay_stun_ports,
+                    session.relay_quic_cert_pem.as_deref(),
+                    session.nat_discovery.as_ref(),
                 )
-            };
-        let hint = discovery_hint(
-            relay_url.as_deref(),
-            stun_ports,
-            quic_port,
-            cert_pem,
-            nat_discovery,
-        );
+            }
+        } else {
+            (
+                guard.discovered_relay_url.clone(),
+                guard.discovered_stun_ports,
+                guard.discovered_cert_pem.as_deref(),
+                guard.discovered_nat_discovery.as_ref(),
+            )
+        };
+        let hint = discovery_hint(relay_url.as_deref(), stun_ports, cert_pem, nat_discovery);
         (relay_url, hint)
     }
 
@@ -303,12 +272,10 @@ impl MobileAccountManager {
     pub fn lookup_peer_context(&self, endpoint_id: &str) -> (Option<PeerAddress>, bool) {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let hint = guard.peer_hints.get(endpoint_id).cloned();
-        let trusted = guard.session.as_ref().is_some_and(|session| {
-            session
-                .user_id
-                .as_deref()
-                .is_some_and(|id| !id.trim().is_empty())
-        }) && !guard.legacy_server_mode
+        let trusted = guard
+            .session
+            .as_ref()
+            .is_some_and(|session| !session.user_id.trim().is_empty())
             && guard.trusted_host_endpoints.contains(endpoint_id);
         (hint, trusted)
     }
@@ -391,7 +358,6 @@ impl MobileAccountManager {
         guard.discovered_cert_pem = None;
         guard.synced_host_count = 0;
         guard.last_synced_unix_secs = None;
-        guard.legacy_server_mode = false;
         guard.peer_hints.clear();
         guard.trusted_host_endpoints.clear();
         guard.cloud_controllers.clear();
@@ -426,11 +392,8 @@ impl MobileAccountManager {
             let Some(session) = guard.session.as_ref().filter(|s| s.token == token) else {
                 return false;
             };
-            session
-                .user_id
-                .as_deref()
-                .filter(|id| !id.trim().is_empty())
-                .map(|id| AccountScope::new(session.server_url.clone(), id))
+            let id = session.user_id.trim();
+            (!id.is_empty()).then(|| AccountScope::new(session.server_url.clone(), id))
         };
         self.expire_session_locked(scope).await;
         true
@@ -447,11 +410,8 @@ impl MobileAccountManager {
             let Some(session) = guard.session.as_ref() else {
                 return false;
             };
-            session
-                .user_id
-                .as_deref()
-                .filter(|id| !id.trim().is_empty())
-                .map(|id| AccountScope::new(session.server_url.clone(), id))
+            let id = session.user_id.trim();
+            (!id.is_empty()).then(|| AccountScope::new(session.server_url.clone(), id))
         };
         self.expire_session_locked(scope).await;
         true

@@ -438,7 +438,7 @@ fn refreshed_health_qad_metadata_persists_to_vault_across_sync() {
                         .to_owned()
                 } else if first_line.starts_with("GET /api/v1/health") {
                     format!(
-                        r#"{{"status":"ok","version":"0.2.0","relay_url":"http://127.0.0.1:3340","relay_quic_port":{qad_port},"relay_stun_ports":[3478,3479],"relay_quic_cert_pem":null,"embedded_relay_enabled":true,"registration_mode":"open"}}"#
+                        r#"{{"status":"ok","version":"0.2.0","relay_url":"http://127.0.0.1:3340","relay_quic_port":{qad_port},"relay_stun_ports":[3478,3479],"relay_quic_cert_pem":null,"embedded_relay_enabled":true,"registration_mode":"open","nat_discovery":{{"version":2,"stun_sites":[{{"id":"local","host":"127.0.0.1","ports":[3478,3479],"supports_rfc5780":true}}],"qad":[{{"relay_url":"http://127.0.0.1:3340","host":"127.0.0.1","port":{qad_port}}}]}}}}"#
                     )
                 } else if first_line.starts_with("GET /api/v1/auth/me") {
                     r#"{"id":"u_qad","username":"kong"}"#.to_owned()

@@ -170,9 +170,6 @@ impl MobileAccountManager {
             })?;
         let scope = match &context.identity {
             AccountIdentityState::SignedIn(scope) => scope.clone(),
-            AccountIdentityState::PendingIdentityResolution => {
-                return Err(Self::pending_identity_error());
-            }
             AccountIdentityState::SignedOut => {
                 return Err(MobileError::AuthFailed {
                     reason: "尚未登录自建服务器账号".to_string(),
@@ -252,9 +249,7 @@ impl MobileAccountManager {
                 relay_url: host.relay_url.or_else(|| ctx.session.relay_url.clone()),
             },
         );
-        if !guard.legacy_server_mode {
-            guard.trusted_host_endpoints.insert(endpoint_key);
-        }
+        guard.trusted_host_endpoints.insert(endpoint_key);
         if !guard
             .cloud_host_endpoints
             .iter()

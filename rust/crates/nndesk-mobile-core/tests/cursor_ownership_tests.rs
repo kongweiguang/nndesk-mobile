@@ -7,8 +7,8 @@ use nndesk_mobile_core::{
     runtime::diagnostics::mobile_viewer_capabilities_ext, session::pumps::MobileCursorPumpState,
 };
 use nndesk_protocol::{
-    CursorBitmap, CursorPresentationUpdate, CursorShapeUpdate, CursorStateUpdate,
-    CursorStreamScope, FEAT_CURSOR_PRESENTATION, PeerCapabilitiesExtInfo,
+    CursorBitmap, CursorPresentationUpdate, CursorStateUpdate, CursorStreamScope,
+    FEAT_CURSOR_PRESENTATION, PeerCapabilitiesExtInfo,
 };
 
 fn capabilities(backend: &str, modern: bool) -> PeerCapabilitiesExtInfo {
@@ -90,30 +90,6 @@ fn solid_16x16_bitmap(fill: u8) -> CursorBitmap {
         rgba_pixels: (0..16 * 16 * 4)
             .map(|index| if index % 4 == 3 { 255 } else { fill })
             .collect(),
-    }
-}
-
-fn legacy_shape(visible: bool) -> CursorShapeUpdate {
-    if visible {
-        CursorShapeUpdate {
-            shape_id: 42,
-            visible: true,
-            width: 2,
-            height: 2,
-            hotspot_x: 1,
-            hotspot_y: 1,
-            rgba_pixels: (0..16).collect(),
-        }
-    } else {
-        CursorShapeUpdate {
-            shape_id: 42,
-            visible: false,
-            width: 0,
-            height: 0,
-            hotspot_x: 0,
-            hotspot_y: 0,
-            rgba_pixels: Vec::new(),
-        }
     }
 }
 
@@ -231,66 +207,6 @@ fn remote_invisibility_is_scoped_to_separate_capture() {
             .is_some()
     );
     assert!(!separate.snapshot(0).visible);
-}
-
-#[test]
-fn legacy_sck_and_pipewire_backends_suppress_fallback() {
-    for backend in ["SCK", "PipeWire"] {
-        let mut state =
-            MobileCursorPumpState::new(SessionGeneration(1), Some(capabilities(backend, false)));
-        assert!(
-            !state.snapshot(0).visible,
-            "{backend} must start suppressed"
-        );
-        // 没有 shape 证据时，反复 presented 帧也不得把 legacy 推断改写成 Excluded。
-        for frame_seq in 1..=5 {
-            let _ = state.on_frame_presented(0, frame_seq);
-            assert!(
-                !state.snapshot(0).visible,
-                "{backend} must remain embedded before shape evidence at frame {frame_seq}"
-            );
-        }
-        assert!(state.on_legacy_cursor_shape(0, legacy_shape(true)));
-        let snapshot = state.snapshot(0);
-        assert!(
-            !snapshot.visible,
-            "{backend} embedded video owns the cursor"
-        );
-        assert_eq!(snapshot.shape_id, 0);
-        assert!(snapshot.rgba_pixels.is_empty());
-
-        // Wave 4A 的旧后端推断必须在重复呈现帧后仍保持 Embedded，不能掉回本地箭头。
-        for frame_seq in 6..=10 {
-            let _ = state.on_frame_presented(0, frame_seq);
-            assert!(
-                !state.snapshot(0).visible,
-                "{backend} must remain embedded after presented frame {frame_seq}"
-            );
-        }
-    }
-}
-
-#[test]
-fn separated_legacy_backends_render_shape_and_honor_hidden() {
-    for backend in ["DXGI", "X11"] {
-        let mut state =
-            MobileCursorPumpState::new(SessionGeneration(1), Some(capabilities(backend, false)));
-        assert!(state.on_legacy_cursor_shape(0, legacy_shape(true)));
-        let visible = state.snapshot(0);
-        assert!(visible.visible, "{backend} separate shape must render");
-        assert_eq!(visible.shape_id, 42);
-        assert_eq!((visible.width, visible.height), (2, 2));
-        assert_eq!(visible.rgba_pixels.len(), 16);
-
-        assert!(state.on_legacy_cursor_shape(0, legacy_shape(false)));
-        let hidden = state.snapshot(0);
-        assert!(
-            !hidden.visible,
-            "{backend} explicit hidden must suppress overlay"
-        );
-        assert_eq!(hidden.shape_id, 0);
-        assert!(hidden.rgba_pixels.is_empty());
-    }
 }
 
 #[test]
@@ -546,7 +462,7 @@ fn reconnect_reset_drops_previous_generation_shape_and_presentation() {
     );
     assert_eq!(state.snapshot(0).shape_id, 42);
 
-    state.reset_for_connection(SessionGeneration(2), Some(capabilities("DXGI", false)));
+    state.reset_for_connection(SessionGeneration(2), Some(capabilities("DXGI", true)));
     assert_eq!(state.generation(), SessionGeneration(2));
     let reset = state.snapshot(0);
     assert!(
@@ -558,17 +474,43 @@ fn reconnect_reset_drops_previous_generation_shape_and_presentation() {
     assert!(reset.rgba_pixels.is_empty());
 
     // 其他显示器的新状态不得提前释放当前显示器的重连保护。
-    let mut other_display = legacy_shape(true);
-    other_display.shape_id = 77;
-    assert!(state.on_legacy_cursor_shape(1, other_display));
+    let mut other_presentation = presentation(
+        5,
+        0,
+        CursorCaptureMode::Separate,
+        CursorPresentation::LocalOverlay,
+    );
+    other_presentation.stream = CursorStreamScope::Display {
+        display_id: 1,
+        binding_generation: 0,
+    };
+    assert!(state.on_presentation_update(other_presentation).is_some());
+    let mut other_state = modern_state(5, 1, true, Some(bitmap()));
+    other_state.stream = CursorStreamScope::Display {
+        display_id: 1,
+        binding_generation: 0,
+    };
+    other_state.shape_id = 77;
+    assert!(state.on_cursor_state(other_state).is_some());
     assert!(!state.snapshot(0).visible);
     assert!(state.snapshot(1).visible);
 
     // 新代次收到新形状后只渲染新状态，旧位图不会被位置增量唤醒。
-    let mut replacement = legacy_shape(true);
-    replacement.shape_id = 99;
+    assert!(
+        state
+            .on_presentation_update(presentation(
+                6,
+                0,
+                CursorCaptureMode::Separate,
+                CursorPresentation::LocalOverlay,
+            ))
+            .is_some()
+    );
+    let mut replacement = bitmap();
     replacement.rgba_pixels = vec![255; 16];
-    assert!(state.on_legacy_cursor_shape(0, replacement));
+    let mut replacement_state = modern_state(6, 1, true, Some(replacement));
+    replacement_state.shape_id = 99;
+    assert!(state.on_cursor_state(replacement_state).is_some());
     let current = state.snapshot(0);
     assert_eq!(current.shape_id, 99);
     assert_eq!(current.rgba_pixels, vec![255; 16]);

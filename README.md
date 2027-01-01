@@ -62,7 +62,7 @@ Designed as a **controller-only client**, nnDesk Mobile focuses on controlling d
 ## Core Capabilities
 
 - **Shared Rust + Iroh 1.5 Core &amp; Traversal V3**: Reuses `nnDesk` wire protocol (v3), 4-plane QUIC multiplexing, **Traversal V3** + `nat_discovery` (v2), and end-to-end TLS 1.3 encryption with **50ms telemetry keepalive &amp; median RTT** and mobile resource limits, exposed to Android and iOS through a UniFFI control plane and zero-copy C / JNI media bridges.
-- **Native Hardware Decoding, Low-Latency Audio &amp; Seamless Roaming**: Android decodes directly to `SurfaceView` via NDK `AMediaCodec` (with a **4-tier decoder fallback &amp; black-screen watchdog**); iOS renders zero-copy via `AVSampleBufferDisplayLayer.sampleBufferRenderer`. Both platforms ship lock-free pure Rust Opus audio playback and microphone intercom, **seamless auto-reconnect across Wi-Fi ↔ 5G switches**, and background IDR gating to eliminate wake-up storms.
+- **Native Hardware Decoding, Low-Latency Audio &amp; Seamless Roaming**: Android decodes directly to `SurfaceView` via NDK `AMediaCodec` (with a **4-tier decoder fallback &amp; black-screen watchdog**); iOS renders zero-copy via `AVSampleBufferDisplayLayer.sampleBufferRenderer`. Both platforms share `MobileFrameRecoveryGate` sequence-gap freeze &amp; IDR self-healing to prevent broken P-frame artifacts, lock-free pure Rust Opus audio playback and microphone intercom, **seamless auto-reconnect across Wi-Fi ↔ 5G switches**, and background IDR gating to eliminate wake-up storms.
 - **Exclusive Virtual Displays, Foldable Auto-Resize &amp; Touch Ergonomics**: Automatically switches to a landscape immersive viewport on connect with **Windows exclusive virtual display mode** (Android &amp; iOS controls), **foldable screen auto-resize**, and **macOS in-place resize**. Includes persistent 4-state touch interaction (pointer, direct touch, single-finger scroll, read-only), Snug two-finger inertia physics, 0ms local cursor overlay, dockable floating Control Center ball, plain-language 8-branch link diagnostics, compact built-in PC full keyboard, and hardware keyboard support (with zero double-emit `UITextInput` handling on iOS and automatic modifier release on focus loss).
 - **Built-In Remote Toolbox &amp; Unified Console**: Shares the same Apple HIG Device Command Card and 2×2 Quick Tools layout as nnDesk Desktop and Web, adding a **read-only More device view &amp; info page**, server-first device editing (rename, favorite, WoL port, delete), and foreground periodic sync. Integrates a native multi-tab remote terminal (with a 6×10 geek keyboard and Emoji/application cursor support), `64 KiB` streaming file transfer with `.nndpart` resumable downloads and `BLAKE3` verification, local `127.0.0.1` TCP port forwarding, power &amp; maintenance actions, pinyin-searchable frequent apps, and `ViewOnly` read-only mode.
 - **Zero-Account Direct Connect, Same-Account Takeover &amp; In-App Updates**: Works out of the box via LAN mDNS discovery and `3+3` assist tickets, or signs in to a self-hosted `nnDesk Server` as `role = "controller"` with **same-account session takeover confirmation UI (Android &amp; iOS)**, instant cold-start vault hydration, and automatic trust + token revocation on sign-out. Android releases include **in-app GitHub Release update checking with SHA-256 verified installation**, R8 shrinking, and per-ABI split APKs.
@@ -71,7 +71,7 @@ Designed as a **controller-only client**, nnDesk Mobile focuses on controlling d
 
 | Directory | Role &amp; Stack |
 | --- | --- |
-| `rust/` | Shared Rust workspace (Edition `2024` / Rust `1.98.1`) containing `nndesk-mobile-core` and `uniffi-bindgen` |
+| `rust/` | Shared Rust workspace (Edition `2024` / Rust `1.100.0`) containing `nndesk-mobile-core` and `uniffi-bindgen` |
 | `android/` | Android client (Kotlin + Jetpack Compose + Material 3, `minSdk 28` / `targetSdk 35`) integrating Rust via JNI / NDK and UniFFI Kotlin bindings |
 | `ios/` | iOS / iPadOS client (Swift 6 + SwiftUI + SwiftPM / `xtool`, `iOS 17+`) layered into `NnDeskIOSCore`, `NnDeskIOSMedia`, `NnDeskIOSPlatform`, and `NnDeskApp` (see [ios/README.md](ios/README.md)) |
 | `docs/design-mobile.md` | Single-source mobile UI / UX and brand token specification aligned with nnDesk Desktop |
@@ -97,7 +97,7 @@ git clone https://github.com/kongweiguang/nndesk-mobile.git
 
 ### 2. Verify Shared Rust Core
 
-Install the Rust toolchain pinned in [rust/rust-toolchain.toml](rust/rust-toolchain.toml) (`1.98.1`):
+Install the Rust toolchain pinned in [rust/rust-toolchain.toml](rust/rust-toolchain.toml) (`1.100.0`):
 
 ```bash
 cd nndesk-mobile/rust

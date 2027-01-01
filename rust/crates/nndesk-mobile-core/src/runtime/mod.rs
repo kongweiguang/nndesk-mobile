@@ -523,11 +523,33 @@ mod tests {
         }
     }
 
-    fn runtime() -> Arc<MobileCoreRuntime> {
+    fn runtime() -> (tempfile::TempDir, Arc<MobileCoreRuntime>) {
         let dir = tempfile::tempdir().expect("tempdir");
+        let files_dir = dir.path().join("files");
+        std::fs::create_dir_all(&files_dir).expect("create files dir");
+        // 预置 RelayPolicy::Disabled，避免单元测试在启动绑定时连接外部 N0 中继。
+        let layout = nndesk_infrastructure::DataDirLayout::from_root(&files_dir).expect("layout");
+        let settings_store = nndesk_infrastructure::TomlSettingsStore::from_layout(&layout);
+        let settings = nndesk_application::ports::storage::AppSettings {
+            relay_policy: nndesk_application::ports::transport::RelayPolicy::Disabled,
+            ..Default::default()
+        };
+        let rt_init = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("init tokio");
+        rt_init
+            .block_on(
+                nndesk_application::ports::storage::SettingsStore::save_if_revision_matches(
+                    &settings_store,
+                    &settings,
+                    0,
+                ),
+            )
+            .expect("seed disabled relay policy");
         let rt = MobileCoreRuntime::create(
             MobileRuntimeConfig {
-                files_dir: format!("{}", dir.path().join("files").display()),
+                files_dir: format!("{}", files_dir.display()),
                 cache_dir: format!("{}", dir.path().join("cache").display()),
                 device_name: "Pixel Test".to_owned(),
                 client_os: Some("android".to_owned()),
@@ -535,13 +557,12 @@ mod tests {
             Arc::new(MemoryKeyProvider::default()),
         )
         .expect("runtime");
-        let _ = dir.keep();
-        rt
+        (dir, rt)
     }
 
     #[test]
     fn more_devices_puts_local_phone_first_without_remote_hosts() {
-        let rt = runtime();
+        let (_dir, rt) = runtime();
         let items = rt.list_more_devices();
         assert_eq!(items.len(), 1);
         assert!(items[0].is_local);
@@ -553,7 +574,7 @@ mod tests {
 
     #[test]
     fn load_device_snapshot_async_matches_sync_devices_and_more_projection() {
-        let rt = runtime();
+        let (_dir, rt) = runtime();
         let snapshot = rt
             .tokio_rt
             .block_on(Arc::clone(&rt).load_device_snapshot_async())
@@ -566,7 +587,7 @@ mod tests {
 
     #[test]
     fn configure_device_wol_rejects_out_of_range_port_and_defaults_omitted_to_9() {
-        let rt = runtime();
+        let (_dir, rt) = runtime();
         let ep = EndpointIdentity::parse("2".repeat(32)).unwrap();
         let dev = Device::new("WoL Host", ep, DeviceOs::Windows, Utc::now()).unwrap();
         rt.tokio_rt
@@ -599,7 +620,7 @@ mod tests {
     /// 同账号设备快照优先于全局本地行，避免把操作写入错误的数据域。
     #[test]
     fn mutation_resolution_prefers_account_device_snapshot_over_shared_local_row() {
-        let rt = runtime();
+        let (_dir, rt) = runtime();
         let ep = EndpointIdentity::parse("2".repeat(32)).unwrap();
         let local = Device::new("Local Name", ep.clone(), DeviceOs::Windows, Utc::now()).unwrap();
         rt.tokio_rt
@@ -628,7 +649,7 @@ mod tests {
             let mut guard = rt.account.state.lock().unwrap();
             guard.session = Some(StoredMobileAccount {
                 server_url: "https://a.example".to_owned(),
-                user_id: Some("u-a".to_owned()),
+                user_id: "u-a".to_owned(),
                 username: "kong".to_owned(),
                 token: "token-a".to_owned(),
                 relay_url: None,
@@ -636,7 +657,6 @@ mod tests {
                 relay_stun_ports: None,
                 relay_quic_cert_pem: None,
                 nat_discovery: None,
-                legacy_server_mode: false,
                 synced_host_count: 1,
                 last_synced_unix_secs: None,
                 trusted_host_endpoints: vec![ep.as_str().to_owned()],
@@ -665,7 +685,7 @@ mod tests {
 
     #[test]
     fn more_devices_folds_delegated_desktop_and_keeps_unpaired_controllers() {
-        let rt = runtime();
+        let (_dir, rt) = runtime();
         let host_b = EndpointIdentity::parse("b".repeat(32)).unwrap();
         let delegated = CloudControllerEntry {
             endpoint_id: EndpointIdentity::parse("d".repeat(32)).unwrap(),
@@ -708,7 +728,7 @@ mod tests {
     fn signed_in_session() -> StoredMobileAccount {
         StoredMobileAccount {
             server_url: "https://a.example".to_string(),
-            user_id: Some("u-a".to_string()),
+            user_id: "u-a".to_string(),
             username: "kong".to_string(),
             token: "token-a".to_string(),
             relay_url: None,
@@ -716,7 +736,6 @@ mod tests {
             relay_stun_ports: None,
             relay_quic_cert_pem: None,
             nat_discovery: None,
-            legacy_server_mode: false,
             synced_host_count: 1,
             last_synced_unix_secs: None,
             trusted_host_endpoints: Vec::new(),
@@ -725,7 +744,7 @@ mod tests {
 
     #[test]
     fn signed_in_mutations_never_fall_back_to_global_local_row() {
-        let rt = runtime();
+        let (_dir, rt) = runtime();
         let ep = EndpointIdentity::parse("3".repeat(32)).unwrap();
         let local = Device::new("Local Only", ep, DeviceOs::Windows, Utc::now()).unwrap();
         rt.tokio_rt
@@ -767,7 +786,7 @@ mod tests {
 
     #[test]
     fn signed_out_mutations_ignore_unlinked_account_only_rows() {
-        let rt = runtime();
+        let (_dir, rt) = runtime();
         let ep = EndpointIdentity::parse("4".repeat(32)).unwrap();
         let account_only = Device::new("Account Only", ep, DeviceOs::Windows, Utc::now()).unwrap();
         rt.tokio_rt

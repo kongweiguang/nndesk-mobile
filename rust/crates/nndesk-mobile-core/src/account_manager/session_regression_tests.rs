@@ -147,15 +147,12 @@ fn logout_reports_delete_timeout_instead_of_discarding_error() {
 /// 离线时本地会话仍退出，但解绑与令牌注销必须分别返回未确认。
 #[test]
 fn logout_offline_returns_local_and_both_remote_failures() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve offline addr");
-    let addr = listener.local_addr().expect("offline addr");
-    drop(listener);
     let manager = manager_with(
         Arc::new(FakeDeviceRepo::default()),
         Arc::new(FakeVault::default()),
     );
     let mut stored = account();
-    stored.server_url = format!("http://{addr}");
+    stored.server_url = "http://127.0.0.1:1".to_owned();
     manager.state.lock().unwrap().session = Some(stored);
 
     let result = block_on(manager.logout()).expect("structured offline logout result");

@@ -400,8 +400,13 @@ impl MobileQualityPreset {
             Self::High => (QualityPreset::Balanced, 2_500, 25_000),
             Self::Smooth => (QualityPreset::LowLatencyGame, 800, 8_000),
         };
+        let bitrate_mode = match self {
+            Self::Auto => nndesk_domain::BitrateMode::Auto,
+            Self::Ultra | Self::High | Self::Smooth => nndesk_domain::BitrateMode::Preset,
+        };
         StreamProfile {
             quality_preset,
+            bitrate_mode,
             target_fps: clamped_fps,
             min_bitrate_kbps: min_kbps,
             max_bitrate_kbps: max_kbps,

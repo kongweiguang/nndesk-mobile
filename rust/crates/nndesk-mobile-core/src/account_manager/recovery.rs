@@ -1,4 +1,4 @@
-//! 旧 Vault 会话水合、启动校验与 `user_id` 补齐，保持旧版本升级期间的身份状态明确。
+//! Vault 会话水合与启动校验。
 //!
 //! @author kongweiguang
 
@@ -18,6 +18,10 @@ impl MobileAccountManager {
             let _ = self.vault.delete_secret(MOBILE_ACCOUNT_VAULT_KEY).await;
             return false;
         };
+        if stored.user_id.trim().is_empty() {
+            let _ = self.vault.delete_secret(MOBILE_ACCOUNT_VAULT_KEY).await;
+            return false;
+        }
         // 与操作上下文捕获使用同一提交锁，避免水合会话与设备操作读到混合代次。
         let _op = self.session_op_lock.lock().await;
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -27,20 +31,17 @@ impl MobileAccountManager {
         guard.discovered_stun_ports = stored.relay_stun_ports;
         guard.discovered_nat_discovery = stored.nat_discovery.clone();
         guard.discovered_cert_pem = stored.relay_quic_cert_pem.clone();
-        guard.legacy_server_mode = stored.legacy_server_mode;
         guard.synced_host_count = stored.synced_host_count;
         guard.last_synced_unix_secs = stored.last_synced_unix_secs;
         guard.cloud_controllers.clear();
         guard.cloud_host_endpoints.clear();
         guard.peer_hints.clear();
         guard.trusted_host_endpoints.clear();
-        if !stored.legacy_server_mode {
-            for ep in &stored.trusted_host_endpoints {
-                if let Ok(parsed) = EndpointIdentity::parse(ep) {
-                    guard
-                        .trusted_host_endpoints
-                        .insert(parsed.as_str().to_string());
-                }
+        for ep in &stored.trusted_host_endpoints {
+            if let Ok(parsed) = EndpointIdentity::parse(ep) {
+                guard
+                    .trusted_host_endpoints
+                    .insert(parsed.as_str().to_string());
             }
         }
         guard.session = Some(stored);
@@ -69,18 +70,9 @@ impl MobileAccountManager {
         };
         let client = self.client_for_stored_account(&stored);
         match client.me(&stored.server_url, &stored.token).await {
-            Ok(me) => {
+            Ok(_me) => {
                 if self.current_generation() != generation {
                     return false;
-                }
-                if stored
-                    .user_id
-                    .as_deref()
-                    .is_none_or(|id| id.trim().is_empty())
-                    && !me.id.trim().is_empty()
-                {
-                    self.backfill_user_id_if_current(generation, &stored.token, &me.id)
-                        .await;
                 }
                 if let Ok((health, _)) = client.health(&stored.server_url).await {
                     self.record_health_metadata_and_persist(
@@ -107,35 +99,6 @@ impl MobileAccountManager {
                     .record("account", format!("启动恢复账号暂未连通服务器：{err}"));
                 false
             }
-        }
-    }
-
-    /// 仅在会话代次和令牌均未变化时补齐旧记录缺失的 user_id，并写回 Vault。
-    async fn backfill_user_id_if_current(&self, generation: u64, token: &str, user_id: &str) {
-        let _op = self.session_op_lock.lock().await;
-        if self.current_generation() != generation {
-            return;
-        }
-        let updated = {
-            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(session) = guard
-                .session
-                .as_mut()
-                .filter(|session| session.token == token)
-            else {
-                return;
-            };
-            session.user_id = Some(user_id.to_string());
-            session.clone()
-        };
-        if let Ok(encoded) = serde_json::to_vec(&updated)
-            && let Err(err) = self
-                .vault
-                .store_secret(MOBILE_ACCOUNT_VAULT_KEY, &encoded)
-                .await
-        {
-            self.diagnostics
-                .record("account", format!("持久化账号用户标识失败：{err}"));
         }
     }
 

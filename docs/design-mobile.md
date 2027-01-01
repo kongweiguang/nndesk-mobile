@@ -244,7 +244,8 @@
 - **横屏沉浸与挖孔避让**：进入会话自动请求 `SENSOR_LANDSCAPE` 并隐藏状态栏与导航栏（边缘内滑短暂唤出透明系统栏）；远端视频画布居中按原始宽高比等比缩放（`1.0x` 完整展示无裁切），悬浮球、HUD 与侧滑抽屉严格应用 `displayCutoutPadding()` 避开摄像头挖孔。
 - **零黑屏硬解绑定契约**：
   - `surfaceCreated` / `surfaceChanged`：立即向 Rust 共享内核提交 `Surface` 启动 `AMediaCodec` 超低延迟硬解并触发关键帧请求；
-  - `surfaceDestroyed`（锁屏、切后台、旋转重建）：**必须在回调返回前同步通知内核解绑释放 `ANativeWindow` 与解码器**，杜绝野指针崩溃；重回前台重建后自动请求 IDR 帧秒速恢复画面。
+  - `surfaceDestroyed`（锁屏、切后台、旋转重建）：**必须在回调返回前同步通知内核解绑释放 `ANativeWindow` 与解码器**，杜绝野指针崩溃；重回前台重建后自动请求 IDR 帧秒速恢复画面；
+  - 帧流经 `MobileFrameRecoveryGate` 统一检测 `frame_seq` 断档，丢包或乱序导致参考链破损时立即冻结破损 P 帧并请求 IDR 自愈。
 - **双指缩放与坐标反算精度**：
   - 支持 `1.0x – 4.0x` 以双指中心点为锚点的平滑捏合缩放与平移（平移严格夹紧在远端画面有效边界内，缩小回 `<= 1.02x` 时自动磁吸归位 `1.0x` 居中）；
   - 坐标映射统一经过 `RemoteViewportTransform`：扣除上下/左右 Letterbox 黑边后精确归一化至 `[0.0, 1.0]`，保证任意放大倍率下触屏直点与光标悬停位置 **100% 像素级对齐**。
@@ -347,6 +348,7 @@
 | **手机锁屏 / Home 键退后台** | `RemoteSessionForegroundService` 常驻通知 + 恢复前台自愈 | 退后台瞬间 `surfaceDestroyed` 同步停硬解 + 释放修饰键；通知栏提供 `返回远控` 与 `立即断开`；用户划掉卡片触发 `onTaskRemoved` 时立即断开远端会话并回收虚拟屏 | 退后台触发 `Surface` 崩溃、划掉进程后被控电脑仍残留连接与虚拟屏 |
 | **认证失败 / PIN 错误** | 口令卡片内联错误提示条（`dangerSoft` 底） | 明确中文原因（`验证码已过期或错误`、`对方未开启远程协助`、`连接频率受限`），保留已输入票据方便修改 PIN 重试 | 弹出裸英文堆栈码或后台死循环自动重连触发服务端封禁 |
 | **权限按需申请被拒** | 触发点附近非阻塞提示条（如开启麦克风 / Android 13+ 通知权限） | 仅在用户主动点按对应功能时申请；被拒后功能优雅回退关闭态并给出“前往系统设置开启”入口，远控主流程不受任何影响 | 冷启动一上来连环弹窗索要录音/存储权限，或拒绝后闪退 |
+| **同账号新设备接管会话** | 被控端与移动端展示带接管确认按钮的原生提示 | 通过 `FEAT_SAME_ACCOUNT_TAKEOVER` 协商并经用户确认后释放旧槽位、切换至新会话，原控制端明确提示已被同账号接管并停止后台重连 | 静默互踢、无限重连抢槽位或留下僵尸虚拟屏 |
 
 ---
 
@@ -388,7 +390,7 @@ iOS / iPadOS 客户端位于 [`../ios/`](../ios/)，与 Android 客户端共享�
 ### 8.3 零拷贝硬解视频、零锁平面音频与安全作用域断点续传
 
 1. **锁外投递 + `sampleBufferRenderer` 零拷贝硬解**：
-   - Rust `SessionMediaEngine` 在锁内补齐 `VPS/SPS/PPS` 后先显式 `drop(guard)` 释放互斥锁，再在锁外通过 `MobileVideoFrameSink` 回调 Swift 高优串行队列，根绝跨 FFI 回调重入死锁与 QUIC 接收泵反压；
+   - Rust `SessionMediaEngine` 经 `MobileFrameRecoveryGate` 执行帧序号断档冻结与 IDR 自愈，在锁内补齐 `VPS/SPS/PPS` 后先显式 `drop(guard)` 释放互斥锁，再在锁外通过 `MobileVideoFrameSink` 回调 Swift 高优串行队列，根绝跨 FFI 回调重入死锁与 QUIC 接收泵反压；
    - Swift `AnnexBNalConverter` 解析参数集构建 `CMVideoFormatDescription` 并将 NAL 封装为 4 字节大端 AVCC/HVCC `CMSampleBuffer`（完整保留 `00 00 03` 防竞争字节），统一送入 iOS 17+ 非废弃 **`AVSampleBufferDisplayLayer.sampleBufferRenderer`**（附加 `kCMSampleAttachmentKey_DisplayImmediately = kCFBooleanTrue`，全仓零废弃 `layer.enqueue` 调用）；
    - 监听 `willResignActive` / `didEnterBackground` 同步 `detachVideoSink()` 停喂；`didBecomeActive` 若检测 `status == .failed || requiresFlushToResumeDecoding`，先 `flush(removingDisplayedImage: false)` 再 `attachVideoSink()` 触发 Rust 免节流 `IdrReason::DecoderReset`，彻底消除切后台返回黑屏（`kVTInvalidSessionErr -12903`）。
 2. **CoreAudio 硬实时零锁平面浮点音频**：

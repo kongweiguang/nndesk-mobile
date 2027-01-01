@@ -24,28 +24,21 @@ nndesk-media = { path = "../../nndesk/crates/media", default-features = false }
 nndesk-infrastructure = { path = "../../nndesk/crates/infrastructure", default-features = false }
 
 # 基础与序列化（严格对齐 code/nndesk/Cargo.lock 版本线）
-anyhow = "=1.0.105"
 async-trait = "0.1"
-base64 = "0.22"
 blake3 = "=1.8.9"
 bytes = "1"
 chrono = { version = "=0.4.45", default-features = false, features = ["std", "clock", "serde"] }
-getrandom = "0.4"
 iroh = "=1.5.0"
-opus1 = "=0.3.0"
 postcard = { version = "1.2", features = ["alloc"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-pki-types = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 thiserror = "=2.0.21"
 tokio = { version = "=1.54.1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["io-util", "rt"] }
-toml = "1"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }
 uniffi = "=0.33.0"
 uuid = { version = "=1.29.3", features = ["v4", "serde"] }
 webpki-roots = "=1.0.12"

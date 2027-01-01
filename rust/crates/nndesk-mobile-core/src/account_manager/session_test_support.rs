@@ -58,6 +58,10 @@ pub(super) fn spawn_stateful_server(
         {
             match listener.accept() {
                 Ok((mut socket, _)) => {
+                    // Windows Winsock2 下接受的套接字会继承监听器的非阻塞标志，必须显式切回阻塞态。
+                    socket
+                        .set_nonblocking(false)
+                        .expect("set accepted socket blocking");
                     let request = read_http_request(&mut socket);
                     if request.trim().is_empty() {
                         continue;

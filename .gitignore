@@ -27,9 +27,21 @@ captures/
 # IDE 与操作系统临时文件
 .idea/
 *.iml
-.vscode/
+.vscode/*
+!.vscode/extensions.json
 .DS_Store
 Thumbs.db
+__pycache__/
+*.py[cod]
+*.log
+*.sw?
+*.tmp
+*.local
+.codegraph/
+.worktrees/
+.env
+.env.*
+!.env.example
 
 # iOS / SwiftPM / xtool 构建与生成框架产物
 ios/.build/

@@ -148,11 +148,6 @@ impl MobileCoreRuntime {
         self.account.advertised_custom_relay()
     }
 
-    /// 返回当前账号是否处于兼容旧版服务端只读降级模式（仅 Rust 侧测试/诊断观测，不导出至 UniFFI）。
-    pub fn is_legacy_server_mode(&self) -> bool {
-        self.account.is_legacy_server_mode()
-    }
-
     /// 返回当前底层传输端点生效的 `CustomRelayHint` 快照（仅 Rust 侧测试/诊断观测，不导出至 UniFFI）。
     pub fn active_transport_custom_relay_hint(&self) -> CustomRelayHint {
         self.transport_hub.current_transport().custom_relay_hint()

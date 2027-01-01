@@ -15,8 +15,8 @@ use nndesk_application::{
 };
 use nndesk_domain::{CursorCaptureMode, CursorPresentation, SessionGeneration, TransportPathKind};
 use nndesk_protocol::{
-    ClipboardPayload, ControlMessage, CursorBitmap, CursorPresentationUpdate, CursorShapeUpdate,
-    CursorStateUpdate, CursorStreamScope, DatagramPacket, FEAT_CURSOR_PRESENTATION, IdrReason,
+    ClipboardPayload, ControlMessage, CursorBitmap, CursorPresentationUpdate, CursorStateUpdate,
+    CursorStreamScope, DatagramPacket, FEAT_CURSOR_PRESENTATION, IdrReason,
     PeerCapabilitiesExtInfo, SystemControlKind,
 };
 use tokio_util::sync::CancellationToken;
@@ -142,16 +142,6 @@ impl MobileCursorPumpState {
             Some(display_id)
         } else {
             None
-        }
-    }
-
-    /// 接受旧版形状消息；现代对端混入旧消息时由协调器拒绝，避免双 Ownership。
-    pub fn on_legacy_cursor_shape(&mut self, display_id: u16, shape: CursorShapeUpdate) -> bool {
-        if self.coordinator.on_legacy_cursor_shape(display_id, shape) {
-            self.authoritative_displays.insert(display_id);
-            true
-        } else {
-            false
         }
     }
 
@@ -495,19 +485,8 @@ async fn handle_inbound_control(
             );
             session.emit_snapshot_changed();
         }
-        ControlMessage::CursorShape(cursor) => {
-            let display_id = session
-                .orchestrator
-                .snapshot()
-                .active_display_id
-                .unwrap_or(0);
-            let accepted = cursor_state
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .on_legacy_cursor_shape(display_id, cursor);
-            if accepted {
-                emit_cursor_snapshot(session, cursor_state, display_id);
-            }
+        ControlMessage::CursorShape(_) => {
+            // 移动端已移除旧版 CursorShape 兼容路径；光标状态与呈现统一由 CursorState / CursorPresentationChanged 驱动。
         }
         ControlMessage::CursorPresentationChanged(update) => {
             let display_id = cursor_state

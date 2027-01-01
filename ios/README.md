@@ -47,7 +47,7 @@ ios/
    - Signing in to a self-hosted `nndesk-server` registers `os = "ios", role = "controller"`; `/api/v1/devices` distributes `controller_endpoint_ids` to desktop hosts for passwordless `iroh 1.5` QUIC P2P connections over LAN or WAN.
    - Handshake strictly advertises protocol v3 mobile capabilities (`supports_yuv444 = false`, `supports_hdr10 = false`, `supports_opus_audio = true`, `supports_true_opus = true`).
 2. **Deadlock-Free Video Delivery + iOS 17+ `sampleBufferRenderer` Zero-Copy Hardware Decode**:
-   - Rust `SessionMediaEngine` injects missing `VPS/SPS/PPS` under lock, releases the mutex, then invokes `MobileVideoFrameSink` to eliminate cross-FFI re-entrancy deadlocks.
+   - Rust `SessionMediaEngine` applies `MobileFrameRecoveryGate` sequence-gap freeze &amp; IDR self-healing, injects missing `VPS/SPS/PPS` under lock, releases the mutex, then invokes `MobileVideoFrameSink` to eliminate cross-FFI re-entrancy deadlocks.
    - `AnnexBNalConverter` extracts parameter sets and emits 4-byte big-endian AVCC/HVCC sample buffers to `AVSampleBufferDisplayLayer.sampleBufferRenderer` (with `DisplayImmediately`). Backgrounding calls `detachVideoSink()`; returning to foreground flushes without clearing the frame and triggers unthrottled `IdrReason::DecoderReset`.
 3. **Hard Real-Time Lock-Free CoreAudio Planar Float Pipeline**:
    - `AVAudioSourceNode` (`48 kHz / 2 ch / Float32 non-interleaved`) pulls stereo planar samples via lock-free, allocation-free `nndesk_audio_pull_f32_planar`.
@@ -73,7 +73,7 @@ NNDESK_SWIFT_HOST_FFI=1 swift build
 NNDESK_SWIFT_HOST_FFI=1 swift test
 ```
 
-To run **cross-process Live E2E tests** against a running test `nndesk-server` and `nndesk-desktop` (`NNDESK_ACCEPTANCE_MODE=e2e-host`):
+To run **cross-process Live E2E tests** against a running test `nndesk-server` and `nndesk-desktop` (`NNDESK_ACCEPTANCE_MODE=e2e-host`, with `NNDESK_CONFIG_ROOT` pointed at an isolated temporary directory):
 
 ```bash
 NNDESK_SWIFT_HOST_FFI=1 \

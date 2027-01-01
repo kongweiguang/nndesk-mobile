@@ -7,26 +7,10 @@ use nndesk_transport::CustomRelayHint;
 use super::same_server_url;
 use crate::server_client::{ServerNatDiscoveryDto, parse_pem_certs_to_der};
 
-/// 旧版健康接口只提供绑定端口；缺失时保持 `Unknown`，以兼容未声明的旧服务端。
-fn apply_legacy_qad(hint: &mut CustomRelayHint, relay_url: Option<&str>, port: Option<u16>) {
-    let Some(url) = relay_url.map(str::trim).filter(|url| !url.is_empty()) else {
-        return;
-    };
-    let Some(port) = port else {
-        return;
-    };
-    let host = reqwest::Url::parse(url)
-        .ok()
-        .and_then(|parsed| parsed.host_str().map(str::to_owned))
-        .unwrap_or_else(|| url.to_owned());
-    hint.set_qad_configured(url, &host, port);
-}
-
-/// 统一冷启动和在线提示：v2 是权威发现结果，只有没有扩展时才使用 legacy 端口。
+/// 统一冷启动和在线提示：仅采用权威 `nat_discovery` v2 扩展，不再按绑定端口猜测 QAD 地址。
 pub(super) fn discovery_hint(
     relay_url: Option<&str>,
     stun_ports: Option<[u16; 2]>,
-    quic_port: Option<u16>,
     cert_pem: Option<&str>,
     nat_discovery: Option<&ServerNatDiscoveryDto>,
 ) -> CustomRelayHint {
@@ -57,9 +41,8 @@ pub(super) fn discovery_hint(
                 }
             }
         }
-        None => apply_legacy_qad(&mut hint, relay_url, quic_port),
-        // 未知版本不可按 v2 或 legacy 猜测 QAD 的语义。
-        Some(_) => {}
+        // 缺失扩展或未知版本一律保持 QAD Unknown，不从 relay_url 猜测端口语义。
+        None | Some(_) => {}
     }
     hint
 }

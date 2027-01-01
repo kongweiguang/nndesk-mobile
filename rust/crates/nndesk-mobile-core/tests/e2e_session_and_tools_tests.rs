@@ -20,7 +20,7 @@ use nndesk_domain::{TransferId, TransferState};
 use nndesk_mobile_core::{
     MobileColorKind, MobileTerminalCell, TERM_FLAG_BOLD, TERM_FLAG_UNDERLINE, TERM_FLAG_WIDE,
     TERM_FLAG_WIDE_SPACER,
-    server_client::{ControllerRegisterOutcome, MobileServerClient, RegisterControllerRequest},
+    server_client::{MobileServerClient, RegisterControllerRequest},
     tools::{
         file_transfer_workers::{
             execute_transfer_with_one_reconnect, is_recoverable_transport_error,
@@ -104,7 +104,7 @@ fn terminal_cell_flattening_preserves_ansi16_256rgb_and_cjk_wide_spacers() {
 }
 
 #[test]
-fn legacy_server_400_and_422_on_mobile_register_fall_back_gracefully() {
+fn server_400_and_422_on_mobile_register_surface_explicit_errors() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -144,7 +144,7 @@ fn legacy_server_400_and_422_on_mobile_register_fall_back_gracefully() {
                 }
             });
 
-            let outcome = client
+            let err = client
                 .register_controller_device(
                     &format!("http://{addr}"),
                     "tok_legacy",
@@ -159,8 +159,15 @@ fn legacy_server_400_and_422_on_mobile_register_fall_back_gracefully() {
                     },
                 )
                 .await
-                .expect("must gracefully downgrade on HTTP 400/422 instead of failing");
-            assert_eq!(outcome, ControllerRegisterOutcome::LegacyServerFallback);
+                .expect_err("non-2xx register response must surface explicit error");
+            assert!(
+                matches!(
+                    err,
+                    nndesk_mobile_core::MobileError::InvalidArgument { .. }
+                        | nndesk_mobile_core::MobileError::Network { .. }
+                ),
+                "unexpected error variant: {err:?}"
+            );
         }
     });
 }

@@ -47,7 +47,7 @@ ios/
    - 登录自建 `nndesk-server` 自动上报 `os = "ios", role = "controller"`，服务端 `/api/v1/devices` 下发 `controller_endpoint_ids` 白名单至桌面受控端，实现跨网/局域网 `iroh 1.5` QUIC P2P 同账号免 PIN 秒连；
    - 握手严格遵循协议 v3 移动端能力集（`supports_yuv444 = false`、`supports_hdr10 = false`、`supports_opus_audio = true`、`supports_true_opus = true`）。
 2. **零死锁视频投递 + iOS 17+ `sampleBufferRenderer` 零拷贝硬解**：
-   - Rust `SessionMediaEngine` 在锁内补齐 `VPS/SPS/PPS` 后先释放互斥锁再回调 `MobileVideoFrameSink`，杜绝跨 FFI 重入死锁；
+   - Rust `SessionMediaEngine` 通过 `MobileFrameRecoveryGate` 执行帧序号断档冻结与 IDR 自愈，在锁内补齐 `VPS/SPS/PPS` 后先释放互斥锁再回调 `MobileVideoFrameSink`，杜绝跨 FFI 重入死锁；
    - `AnnexBNalConverter` 提取参数集并转换为 4 字节大端 AVCC/HVCC 帧，送入非废弃 `AVSampleBufferDisplayLayer.sampleBufferRenderer`（附加 `DisplayImmediately`）；退后台同步 `detachVideoSink()`，回前台自动 `flush(removingDisplayedImage: false)` 并触发免节流 `IdrReason::DecoderReset` 秒速恢复画面。
 3. **CoreAudio 硬实时零锁平面浮点音频管线**：
    - `AVAudioSourceNode`（`48kHz / 2ch / Float32 non-interleaved`）直接调用无锁无堆分配 `nndesk_audio_pull_f32_planar` 拉取双声道平面数据；
@@ -74,7 +74,7 @@ NNDESK_SWIFT_HOST_FFI=1 swift build
 NNDESK_SWIFT_HOST_FFI=1 swift test
 ```
 
-若需执行连同自建服与桌面受控端的**跨进程 Live E2E 测试**，在宿主启动测试态 `nndesk-server` 与 `nndesk-desktop`（`NNDESK_ACCEPTANCE_MODE=e2e-host`）后注入环境变量运行：
+若需执行连同自建服与桌面受控端的**跨进程 Live E2E 测试**，在宿主启动测试态 `nndesk-server` 与 `nndesk-desktop`（`NNDESK_ACCEPTANCE_MODE=e2e-host`，且必须显式设置 `NNDESK_CONFIG_ROOT` 指向独立临时目录）后注入环境变量运行：
 
 ```bash
 NNDESK_SWIFT_HOST_FFI=1 \

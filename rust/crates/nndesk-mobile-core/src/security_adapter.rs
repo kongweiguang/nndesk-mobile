@@ -10,7 +10,7 @@ use std::{
 };
 
 use chrono::Utc;
-use nndesk_infrastructure::{InfraError, MasterKeyProvider};
+use nndesk_infrastructure::{InfraError, MasterKeyProvider, storage::atomic::atomic_write_file};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -110,6 +110,9 @@ impl Default for MobileExtraPrefs {
     }
 }
 
+/// 串行化 `mobile_prefs.json` 写入，避免并发保存争抢同一目标文件。
+static MOBILE_EXTRA_PREFS_SAVE_LOCK: Mutex<()> = Mutex::new(());
+
 impl MobileExtraPrefs {
     /// 从数据根目录读取移动端专属偏好，文件不存在或损坏时安全回退默认值。
     pub fn load(data_root: &Path) -> Self {
@@ -120,19 +123,15 @@ impl MobileExtraPrefs {
             .unwrap_or_default()
     }
 
-    /// 原子保存移动端专属偏好。
+    /// 原子保存移动端专属偏好（经基础设施唯一临时文件原子落盘，并在进程内串行化写入）。
     pub fn save(&self, data_root: &Path) -> Result<(), MobileError> {
+        let _guard = MOBILE_EXTRA_PREFS_SAVE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let path = Self::file_path(data_root);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|err| MobileError::storage(format!("创建偏好目录失败：{err}")))?;
-        }
         let payload = serde_json::to_vec_pretty(self)
             .map_err(|err| MobileError::storage(format!("序列化移动端偏好失败：{err}")))?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, payload)
-            .map_err(|err| MobileError::storage(format!("写入移动端偏好临时文件失败：{err}")))?;
-        fs::rename(&tmp, &path)
+        atomic_write_file(&path, &payload)
             .map_err(|err| MobileError::storage(format!("保存移动端偏好文件失败：{err}")))
     }
 

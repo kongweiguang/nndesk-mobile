@@ -96,6 +96,23 @@ impl DeviceRepository for FakeDeviceRepo {
         Ok(before != devices.len())
     }
 
+    async fn update_device_default_profile(
+        &self,
+        endpoint_id: &EndpointIdentity,
+        profile: &nndesk_domain::StreamProfile,
+    ) -> Result<bool, AppError> {
+        let mut devices = self.devices.lock().unwrap();
+        if let Some(device) = devices
+            .iter_mut()
+            .find(|saved| saved.endpoint_id == *endpoint_id)
+        {
+            device.default_profile = profile.clone();
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
     async fn reconcile_account_hosts(
         &self,
         _scope: &AccountScope,
@@ -300,7 +317,7 @@ pub(crate) fn manager_with_name_store(
 pub(crate) fn account() -> StoredMobileAccount {
     StoredMobileAccount {
         server_url: "https://a.example".to_owned(),
-        user_id: Some("u-a".to_owned()),
+        user_id: "u-a".to_owned(),
         username: "kong".to_owned(),
         token: "token-a".to_owned(),
         relay_url: Some("https://relay-a.example".to_owned()),
@@ -308,7 +325,6 @@ pub(crate) fn account() -> StoredMobileAccount {
         relay_stun_ports: Some([3478, 3479]),
         relay_quic_cert_pem: None,
         nat_discovery: None,
-        legacy_server_mode: false,
         synced_host_count: 0,
         last_synced_unix_secs: None,
         trusted_host_endpoints: Vec::new(),
@@ -569,58 +585,18 @@ fn cross_server_health_metadata_cannot_replace_active_session_relay() {
 
 #[test]
 fn delayed_account_a_sync_cannot_overwrite_after_logout() {
-    use std::{
-        io::{Read, Write},
-        time::{Duration, Instant},
-    };
+    use crate::account_manager::session_test_support::{spawn_stateful_server, stop_server};
 
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.set_nonblocking(true).unwrap();
-    let addr = listener.local_addr().expect("addr");
-    let desktop_ep = "3".repeat(32);
-    let server = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut handled = 0;
-        while Instant::now() < deadline && handled < 4 {
-            match listener.accept() {
-                Ok((mut socket, _)) => {
-                    handled += 1;
-                    socket
-                        .set_read_timeout(Some(Duration::from_millis(500)))
-                        .unwrap();
-                    let mut buffer = [0u8; 8192];
-                    let read = socket.read(&mut buffer).unwrap_or(0);
-                    let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
-                    let first = request.lines().next().unwrap_or("");
-                    let body = if first.starts_with("GET /api/v1/devices") {
-                        format!(
-                            r#"{{"devices":[{{"endpoint_id":"{desktop_ep}","name":"A-Host","os":"windows","favorite":true,"last_seen_at":"2030-01-01T00:00:00Z","online":true}}]}}"#
-                        )
-                    } else {
-                        "{}".to_owned()
-                    };
-                    if first.starts_with("POST /api/v1/devices/register") {
-                        std::thread::sleep(Duration::from_millis(250));
-                    }
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = socket.write_all(response.as_bytes());
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => break,
-            }
-        }
-    });
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let (base, _server_state, stop, server) =
+        spawn_stateful_server(4, 200, Duration::ZERO, Some(started_tx), Some(release_rx));
 
     let repo = Arc::new(FakeDeviceRepo::default());
     let vault = Arc::new(FakeVault::default());
     let manager = Arc::new(manager_with(repo.clone(), vault));
     let mut stored = account();
-    stored.server_url = format!("http://{addr}");
+    stored.server_url = base.clone();
     {
         let mut guard = manager.state.lock().unwrap();
         guard.session = Some(stored);
@@ -636,14 +612,29 @@ fn delayed_account_a_sync_cannot_overwrite_after_logout() {
         .build()
         .unwrap();
     let (sync_result, logout_result) = runtime.block_on(async {
-        let sync = manager.sync_devices_internal("Phone", &local_addr);
-        let logout = async {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            manager.logout().await
-        };
-        tokio::join!(sync, logout)
+        let sync_mgr = Arc::clone(&manager);
+        let sync_addr = local_addr.clone();
+        let sync_task =
+            tokio::spawn(async move { sync_mgr.sync_devices_internal("Phone", &sync_addr).await });
+        // 等待注册请求真正抵达服务端后再发起登出，并同步释放阻塞闸门，杜绝 sleep 竞态。
+        tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(5)))
+            .await
+            .expect("join waiter")
+            .expect("register request must arrive");
+        let logout_mgr = Arc::clone(&manager);
+        let logout_task = tokio::spawn(async move { logout_mgr.logout().await });
+        // 确认登出已推进会话代次后再放行旧注册响应，确保取消语义确定触发。
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while manager.current_generation() == 0 && std::time::Instant::now() < deadline {
+            tokio::task::yield_now().await;
+        }
+        assert!(manager.current_generation() > 0);
+        let _ = release_tx.send(());
+        let sync_res = sync_task.await.expect("sync task");
+        let logout_res = logout_task.await.expect("logout task");
+        (sync_res, logout_res)
     });
-    server.join().expect("server thread");
+    stop_server(&base, &stop, server);
     logout_result.expect("logout should finish");
     assert!(matches!(
         sync_result,
@@ -683,34 +674,22 @@ fn server_first_rename_failure_leaves_account_device_untouched() {
 
 #[test]
 fn server_first_rename_success_updates_account_device_from_response() {
-    use std::io::{Read, Write};
-
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let addr = listener.local_addr().expect("addr");
     let endpoint_id = "2".repeat(32);
     let response_endpoint = endpoint_id.clone();
-    let server = std::thread::spawn(move || {
-        let (mut socket, _) = listener.accept().expect("accept");
-        let mut buffer = [0u8; 4096];
-        let read = socket.read(&mut buffer).unwrap_or(0);
-        let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+    let (base, server) = spawn_http_server(1, move |request| {
         assert!(request.starts_with("PATCH /api/v1/devices/"));
         assert!(request.contains("\"name\":\"Renamed\""));
         let body = format!(
             r#"{{"endpoint_id":"{response_endpoint}","name":"Renamed","os":"windows","favorite":true,"last_seen_at":"2030-01-01T00:00:00Z","online":true}}"#
         );
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = socket.write_all(response.as_bytes());
+        (200, body)
     });
 
     let repo = Arc::new(FakeDeviceRepo::default());
     let vault = Arc::new(FakeVault::default());
     let manager = manager_with(repo.clone(), vault);
     let mut stored = account();
-    stored.server_url = format!("http://{addr}");
+    stored.server_url = base;
     {
         let mut guard = manager.state.lock().unwrap();
         guard.session = Some(stored);
@@ -735,10 +714,14 @@ fn server_first_rename_success_updates_account_device_from_response() {
 }
 
 pub(crate) fn read_http_request(socket: &mut std::net::TcpStream) -> String {
-    let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(200)));
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
         match socket.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
@@ -759,6 +742,14 @@ pub(crate) fn read_http_request(socket: &mut std::net::TcpStream) -> String {
                         break;
                     }
                 }
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                std::thread::sleep(Duration::from_millis(2));
             }
             Err(_) => break,
         }
@@ -1055,35 +1046,6 @@ fn sync_401_on_list_expires_vault_memory_session_and_account_devices() {
     assert!(manager.state.lock().unwrap().session.is_none());
     assert!(vault.value.lock().unwrap().is_none());
     assert_eq!(repo.clear_scope_calls.load(Ordering::SeqCst), 1);
-    assert!(manager.current_generation() > expected_generation);
-}
-
-#[test]
-fn sync_401_on_me_expires_vault_memory_session_and_account_devices() {
-    let repo = Arc::new(FakeDeviceRepo::default());
-    let vault = Arc::new(FakeVault::default());
-    *vault.value.lock().unwrap() = Some(b"stored-session".to_vec());
-    let manager = manager_with(Arc::clone(&repo), Arc::clone(&vault));
-    let (base, server) = spawn_http_server(1, |req| {
-        assert!(req.starts_with("GET /api/v1/auth/me"));
-        (
-            401,
-            r#"{"error":{"code":"unauthorized","message":"expired"}}"#.to_owned(),
-        )
-    });
-    let mut stored = account();
-    stored.server_url = base;
-    stored.user_id = None;
-    let expected_generation = manager.current_generation();
-    manager.state.lock().unwrap().session = Some(stored);
-
-    let err = block_on(manager.sync_devices_internal("Phone", &local_peer_addr()))
-        .expect_err("401 on me must fail sync");
-    server.join().expect("server thread");
-    assert!(matches!(err, MobileError::AuthFailed { .. }));
-    assert!(manager.state.lock().unwrap().session.is_none());
-    assert!(vault.value.lock().unwrap().is_none());
-    assert_eq!(repo.clear_scope_calls.load(Ordering::SeqCst), 0);
     assert!(manager.current_generation() > expected_generation);
 }
 
