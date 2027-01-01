@@ -9,6 +9,7 @@
 pub mod android_codec;
 pub mod audio_engine;
 pub mod audio_ring;
+pub mod recovery_gate;
 pub mod sps_dims;
 mod video_state;
 
@@ -32,6 +33,7 @@ use crate::{
     media::audio_engine::MobileAudioEngine,
     types::{MobileEncodedVideoFrame, MobileVideoCodec, MobileVideoFrameSink},
 };
+use recovery_gate::FrameGateDecision;
 use video_state::VideoPipelineState;
 pub(crate) use video_state::{PendingPresentationQueue, RenderedVideoFrame};
 pub use video_state::{VideoPushOutcome, VideoWatchdogOutcome};
@@ -125,12 +127,8 @@ impl SessionMediaEngine {
     }
 
     /// iOS 渲染器在真实显示进度确认后调用的既有 UniFFI 入口。
-    pub(crate) fn notify_video_frame_rendered(
-        &self,
-        display_id: u16,
-        frame_seq: u64,
-        generation: u64,
-    ) {
+    #[doc(hidden)]
+    pub fn notify_video_frame_rendered(&self, display_id: u16, frame_seq: u64, generation: u64) {
         let frame = RenderedVideoFrame {
             display_id,
             frame_seq,
@@ -271,7 +269,7 @@ impl SessionMediaEngine {
             // 否则首个省略重复 SPS/PPS 的 H.264 IDR 会被严格 bootstrap 永久拒之门外。
             guard.codec = Some(VideoCodecKind::H264);
             guard.param_cache.clear();
-            guard.awaiting_idr = true;
+            guard.recovery_gate.reset_stream();
             guard.rendered_any_frame = false;
             guard.pending_idr = Some(IdrReason::DecoderReset);
             guard.watchdog.reset_for_new_decoder();
@@ -342,7 +340,7 @@ impl SessionMediaEngine {
         }
         guard.codec = Some(VideoCodecKind::H264);
         guard.param_cache.clear();
-        guard.awaiting_idr = true;
+        guard.recovery_gate.reset_stream();
         guard.rendered_any_frame = false;
         guard.pending_idr = Some(IdrReason::DecoderReset);
         guard.watchdog.reset_for_new_decoder();
@@ -626,7 +624,8 @@ impl SessionMediaEngine {
     }
 
     /// 按连接代次消费视频帧，确保 Android 输出回执和 iOS 帧身份不会跨重连代次混用。
-    pub(crate) fn push_video_frame_for_generation(
+    #[doc(hidden)]
+    pub fn push_video_frame_for_generation(
         &self,
         header: &VideoFrameHeader,
         payload: &[u8],
@@ -645,6 +644,16 @@ impl SessionMediaEngine {
         };
 
         let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.recovery_gate.observe_generation(generation.0) {
+            // 重连切换连接代次时必须清空旧流参数集与帧水位，避免同编码/分辨率重连沿用旧状态。
+            self.clear_pending_presentation();
+            guard.param_cache.clear();
+            guard.rendered_any_frame = false;
+            guard.watchdog.reset_for_new_decoder();
+            guard.pending_idr = guard.has_active_output().then_some(IdrReason::DecoderReset);
+            #[cfg(target_os = "android")]
+            guard.android_slot.reset_decoder();
+        }
         if guard.decoder_ladder.is_hevc_locked_out() && frame_codec == VideoCodecKind::Hevc {
             // 会话级已锁定 H.264：宿主切档期间迟到的 HEVC 帧直接丢弃并催促刷新关键帧。
             return VideoPushOutcome {
@@ -669,7 +678,7 @@ impl SessionMediaEngine {
             guard.codec = Some(frame_codec);
             guard.decoder_ladder.set_stream_codec(frame_codec);
             guard.param_cache.clear();
-            guard.awaiting_idr = true;
+            guard.recovery_gate.reset_stream();
             guard.rendered_any_frame = false;
             guard.watchdog.reset_for_new_decoder();
             #[cfg(target_os = "android")]
@@ -677,6 +686,18 @@ impl SessionMediaEngine {
                 self.clear_pending_presentation();
                 guard.android_slot.reset_decoder();
             }
+        }
+        if guard.recovery_gate.observe_display(header.display_id) {
+            // 入站 display_id 变化须在解析本帧参数集之前清空旧屏幕 CSD 与解码器，防止跨屏误用旧参数集。
+            self.clear_pending_presentation();
+            guard.param_cache.clear();
+            guard.rendered_any_frame = false;
+            guard.watchdog.reset_for_new_decoder();
+            guard.pending_idr = guard
+                .has_active_output()
+                .then_some(IdrReason::DisplaySwitch);
+            #[cfg(target_os = "android")]
+            guard.android_slot.reset_decoder();
         }
         #[cfg(not(target_os = "android"))]
         let _ = flags;
@@ -700,7 +721,7 @@ impl SessionMediaEngine {
 
         if param_changed {
             // 参数集变化必须在首帧渲染前后都立即重置解码器，避免旧 CSD 与新流错配。
-            guard.awaiting_idr = true;
+            guard.recovery_gate.reset_stream();
             guard.rendered_any_frame = false;
             guard.watchdog.reset_for_new_decoder();
             if guard.pending_idr.is_none() {
@@ -718,40 +739,61 @@ impl SessionMediaEngine {
         // 严格 bootstrap：只有完整 CSD 且负载内真实含 IDR NAL 的帧才可作为首帧关键帧，绝不轻信 flags。
         let is_key = is_genuine_idr && params_complete;
         let pending = guard.pending_idr;
+        let suppress_idr_requests = guard.decoder_ladder.is_exhausted()
+            || guard.decoder_ladder.is_recovery_paused()
+            || guard.decoder_ladder.is_downgrade_pending();
 
-        if guard.awaiting_idr && !is_key {
-            guard.watchdog.record_input_failure(started, is_genuine_idr);
-            let retry = if guard.decoder_ladder.is_exhausted()
-                || guard.decoder_ladder.is_recovery_paused()
-                || guard.decoder_ladder.is_downgrade_pending()
-            {
-                None
-            } else {
-                Some(pending.unwrap_or(IdrReason::InitialSync))
-            };
-            return VideoPushOutcome {
-                decode_time_us: started.elapsed().as_micros() as u32,
-                need_idr: retry,
-                format_changed_size: None,
-                decoded_or_accepted: false,
-                recovery_action: None,
-            };
+        match guard.recovery_gate.evaluate_frame(
+            header.display_id,
+            header.frame_seq,
+            is_key,
+            pending,
+            suppress_idr_requests,
+        ) {
+            FrameGateDecision::Allow => {}
+            FrameGateDecision::DropOutOfOrder => {
+                // 乱序/重复旧非 IDR 包静默丢弃：不推动水位、不计入看门狗失败、不误请求 IDR。
+                return VideoPushOutcome {
+                    decode_time_us: started.elapsed().as_micros() as u32,
+                    need_idr: None,
+                    format_changed_size: None,
+                    decoded_or_accepted: false,
+                    recovery_action: None,
+                };
+            }
+            FrameGateDecision::DropGap { need_idr } => {
+                guard.watchdog.record_input_failure(started, is_genuine_idr);
+                if !suppress_idr_requests && guard.pending_idr.is_none() {
+                    guard.pending_idr = Some(IdrReason::PacketLoss);
+                }
+                return VideoPushOutcome {
+                    decode_time_us: started.elapsed().as_micros() as u32,
+                    need_idr,
+                    format_changed_size: None,
+                    decoded_or_accepted: false,
+                    recovery_action: None,
+                };
+            }
+            FrameGateDecision::DropAwaitingIdr { need_idr } => {
+                guard.watchdog.record_input_failure(started, is_genuine_idr);
+                return VideoPushOutcome {
+                    decode_time_us: started.elapsed().as_micros() as u32,
+                    need_idr,
+                    format_changed_size: None,
+                    decoded_or_accepted: false,
+                    recovery_action: None,
+                };
+            }
         }
 
         #[cfg(target_os = "android")]
         if guard.android_slot.has_surface() && !guard.android_slot.has_active_decoder() && !is_key {
-            guard.awaiting_idr = true;
+            guard.recovery_gate.freeze_until_idr();
             guard.watchdog.record_input_failure(started, is_genuine_idr);
             return VideoPushOutcome {
                 decode_time_us: started.elapsed().as_micros() as u32,
-                need_idr: if guard.decoder_ladder.is_exhausted()
-                    || guard.decoder_ladder.is_recovery_paused()
-                    || guard.decoder_ladder.is_downgrade_pending()
-                {
-                    None
-                } else {
-                    Some(pending.unwrap_or(IdrReason::InitialSync))
-                },
+                need_idr: (!suppress_idr_requests)
+                    .then(|| pending.unwrap_or(IdrReason::InitialSync)),
                 format_changed_size: None,
                 decoded_or_accepted: false,
                 recovery_action: None,
@@ -911,8 +953,12 @@ impl SessionMediaEngine {
                             need_idr = Some(guard.mark_reference_chain_broken(pending));
                         } else {
                             guard.watchdog.record_valid_input_queued(started, is_key);
+                            guard.recovery_gate.record_accepted(
+                                header.display_id,
+                                header.frame_seq,
+                                is_key,
+                            );
                             if is_key {
-                                guard.awaiting_idr = false;
                                 guard.pending_idr = None;
                             }
                             accepted = true;
@@ -934,7 +980,7 @@ impl SessionMediaEngine {
                         && !guard.decoder_ladder.is_recovery_paused()
                         && !guard.decoder_ladder.is_downgrade_pending()
                     {
-                        guard.awaiting_idr = true;
+                        guard.recovery_gate.reset_stream();
                         guard.rendered_any_frame = false;
                     }
                     if need_idr.is_none()
@@ -947,8 +993,10 @@ impl SessionMediaEngine {
                 }
             } else if sink_dispatch.is_some() {
                 accepted = true;
+                guard
+                    .recovery_gate
+                    .record_accepted(header.display_id, header.frame_seq, is_key);
                 if is_key {
-                    guard.awaiting_idr = false;
                     guard.pending_idr = None;
                 }
             }
@@ -958,8 +1006,10 @@ impl SessionMediaEngine {
         {
             if sink_dispatch.is_some() || guard.surface_attached {
                 accepted = true;
+                guard
+                    .recovery_gate
+                    .record_accepted(header.display_id, header.frame_seq, is_key);
                 if is_key {
-                    guard.awaiting_idr = false;
                     guard.pending_idr = None;
                 }
             }
@@ -1027,7 +1077,7 @@ fn advance_decoder_ladder(
             request_profile_update,
             ..
         } => {
-            guard.awaiting_idr = true;
+            guard.recovery_gate.reset_stream();
             guard.rendered_any_frame = false;
             guard.watchdog.reset_for_new_decoder();
             guard.android_slot.reset_decoder();
@@ -1038,7 +1088,7 @@ fn advance_decoder_ladder(
             )
         }
         DecoderRecoveryStep::Exhausted => {
-            guard.awaiting_idr = true;
+            guard.recovery_gate.reset_stream();
             guard.rendered_any_frame = false;
             guard.watchdog.reset_for_new_decoder();
             guard.android_slot.reset_decoder();

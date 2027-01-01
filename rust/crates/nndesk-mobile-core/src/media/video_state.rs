@@ -19,9 +19,12 @@ use nndesk_media::codec::annex_b::ParameterSetCache;
 use nndesk_protocol::IdrReason;
 
 use crate::{
-    media::android_codec::{
-        AndroidDecoderFallbackLadder, DecoderFallbackTier, DecoderStallWatchdog,
-        VideoRecoveryAction,
+    media::{
+        android_codec::{
+            AndroidDecoderFallbackLadder, DecoderFallbackTier, DecoderStallWatchdog,
+            VideoRecoveryAction,
+        },
+        recovery_gate::MobileFrameRecoveryGate,
     },
     types::MobileVideoFrameSink,
 };
@@ -149,7 +152,8 @@ pub(super) struct VideoPipelineState {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) param_cache: ParameterSetCache,
-    pub(super) awaiting_idr: bool,
+    /// 帧序号断层检测、乱序过滤与关键帧恢复门控状态机（单一真值源）。
+    pub(super) recovery_gate: MobileFrameRecoveryGate,
     pub(super) rendered_any_frame: bool,
     pub(super) surface_attached: bool,
     pub(super) sink_generation: u64,
@@ -176,7 +180,7 @@ impl VideoPipelineState {
             width: 1920,
             height: 1080,
             param_cache: ParameterSetCache::new(),
-            awaiting_idr: true,
+            recovery_gate: MobileFrameRecoveryGate::new(),
             rendered_any_frame: false,
             surface_attached: false,
             sink_generation: 0,
@@ -214,7 +218,7 @@ impl VideoPipelineState {
     pub(super) fn mark_output_attached(&mut self, mirror: &AtomicU64) {
         self.bump_sink_generation(mirror);
         self.surface_attached = true;
-        self.awaiting_idr = true;
+        self.recovery_gate.reset_stream();
         self.rendered_any_frame = false;
         self.pending_idr = Some(IdrReason::DecoderReset);
         self.decoder_ladder.on_surface_reattach();
@@ -225,7 +229,7 @@ impl VideoPipelineState {
     /// 标记全部渲染输出已解绑：置回未挂载态并清空待发 IDR 请求。
     pub(super) fn mark_all_outputs_detached(&mut self) {
         self.surface_attached = false;
-        self.awaiting_idr = true;
+        self.recovery_gate.reset_stream();
         self.rendered_any_frame = false;
         self.pending_idr = None;
         self.watchdog.on_surface_detached();
@@ -235,7 +239,7 @@ impl VideoPipelineState {
     /// 重置流参数集缓存与解码状态；若当前已挂载活跃输出则置位 `DisplaySwitch` 待发请求。
     pub(super) fn reset_for_stream_switch(&mut self) -> bool {
         self.param_cache.clear();
-        self.awaiting_idr = true;
+        self.recovery_gate.reset_stream();
         self.rendered_any_frame = false;
         self.watchdog.reset_for_new_decoder();
         #[cfg(target_os = "android")]
@@ -249,12 +253,13 @@ impl VideoPipelineState {
         }
     }
 
-    /// 首帧渲染成功后统一推进看门狗与 IDR 门控；返回本次是否首次真正呈现。
+    /// 首帧渲染成功后统一推进看门狗与首帧标记；若门控已因断层/重置冻结，不得因迟到呈现回执误解冻。
     pub(super) fn record_rendered_frame(&mut self, now: Instant) -> bool {
         let first_presentation = !self.rendered_any_frame || !self.watchdog.rendered_any_frame();
         self.rendered_any_frame = true;
-        self.awaiting_idr = false;
-        self.pending_idr = None;
+        if !self.recovery_gate.is_awaiting_idr() {
+            self.pending_idr = None;
+        }
         self.watchdog.record_rendered_frame(now);
         first_presentation
     }
@@ -304,7 +309,7 @@ impl VideoPipelineState {
         &mut self,
         taken_pending: Option<IdrReason>,
     ) -> IdrReason {
-        self.awaiting_idr = true;
+        self.recovery_gate.freeze_until_idr();
         super::android_codec::idr_reason_after_input_drop(taken_pending)
     }
 }
