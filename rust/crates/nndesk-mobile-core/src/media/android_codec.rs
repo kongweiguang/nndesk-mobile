@@ -699,10 +699,7 @@ impl DecoderStallWatchdog {
         let Some(elapsed) = self.stall_elapsed(now) else {
             return false;
         };
-        if elapsed >= DECODER_STALL_IDR_DEADLINE {
-            return true;
-        }
-        false
+        elapsed >= DECODER_STALL_IDR_DEADLINE
     }
 
     /// 是否应向 UI 暴露持续无画面的可操作恢复告警（超过 6 秒仍未出帧）。
